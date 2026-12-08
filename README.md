@@ -98,7 +98,7 @@ the checks run even after a failed one. Permissions: `contents: read`, `pull-req
 | --- | --- | --- |
 | `secrets` | `true` | Committed secrets, in the files of the commit (gitleaks) |
 | `actions` | `true` | GitHub Actions workflows (zizmor, high severity) |
-| `iac` | `true` | Dockerfiles and other infrastructure as code (Trivy, high and critical) |
+| `iac` | `true` | Dockerfiles and other infrastructure as code (Trivy, high and critical; honors `.trivyignore` / `.trivyignore.yaml` at the repo root) |
 | `rust` | `true` | Each workspace (the outermost `Cargo.toml`) and each `Cargo.lock` (cargo-deny: all its checks with a `deny.toml`, without it all but the licenses). A library without `Cargo.lock` gets one at the latest versions |
 | `python` | `true` | `uv.lock`, `poetry.lock`, `Pipfile.lock`, `pdm.lock`, `requirements.txt` (OSV-Scanner) |
 | `javascript` | `true` | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` (OSV-Scanner) |
@@ -106,6 +106,11 @@ the checks run even after a failed one. Permissions: `contents: read`, `pull-req
 | `go` | `true` | `go.mod` (OSV-Scanner) |
 | `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy) |
 | `base-images` | `false` | The image of each `FROM` of the Dockerfiles (`Dockerfile`, `*.Dockerfile`, `Dockerfile.*`), like `images`. Only scanned: `security-fix.yml` does not update them |
+| `fail-on-images` | `true` | Fail the job when `images` finds vulnerabilities (`false` keeps them as a warning `⚠️` in the summary and sets the `images-vulnerable` output) |
+
+| Output | |
+| --- | --- |
+| `images-vulnerable` | `true` when scanned container images have vulnerabilities, empty otherwise |
 
 The images are scanned only outside PRs (on the schedule of the caller, or by hand): each one is pulled, and its CVEs
 do not depend on the changes of a PR. An image not pinned (`latest` or no tag) or with a variable in its reference
@@ -131,8 +136,9 @@ rules:
 
 ## `security-fix.yml`
 
-After failed security checks (`needs` on the job of `security.yml`, `if: failure()`): a draft PR with a single commit on
-top of the branch of the run, always on the same branch, so the PR is updated and never opened twice.
+After failed security checks (`needs` on the job of `security.yml`, `if: failure()`, or
+`if: failure() || needs.security.outputs.images-vulnerable == 'true'` when `fail-on-images: false`): a draft PR with a
+single commit on top of the branch of the run, always on the same branch, so the PR is updated and never opened twice.
 Permissions: `contents: write`, `pull-requests: write`.
 
 1. OSV-Scanner finds the vulnerable packages of all the lockfiles (`.gitignore` is respected).
@@ -141,10 +147,10 @@ Permissions: `contents: write`, `pull-requests: write`.
 3. `update-command` runs, for everything else.
 4. Each image of the Compose files with high or critical CVEs (with a fix) moves to the newest tag of its track: same
    major, same number of version parts, same suffix apart from its numbers (`1.27.3-alpine` → `1.28.0-alpine`,
-   `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has one. The new tag is used only if none of
-   the advisories of the current one is still there; otherwise the image is listed as not fixable yet.
+   `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has one. The new tag is used when it has
+   fewer advisories than the current one; otherwise the image is listed as not fixable yet.
 5. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
-   advisories.
+   advisories (capped per cell to stay within GitHub's PR body limit).
 
 | Lockfile | Update |
 | --- | --- |
@@ -161,12 +167,14 @@ Permissions: `contents: write`, `pull-requests: write`.
 | `mise` | `false` | Install the tools of the repository's mise config, for `update-command` |
 | `mise-version` | `2026.11.3` | Mise version to install and validate before running updates |
 | `mention` | | Who to notify (e.g. `@user`): at the top of the PR body, and in a comment when a run finds advisories not in the PR yet |
+| `open-empty-pr` | `true` | Open or update a PR with an empty commit even when nothing can be updated automatically (`false` skips empty PRs, useful with `fail-on-images: false`) |
 
 If nothing changed (a committed secret, a vulnerability without a fix) the commit is empty and the PR reports the
-failure, with the link to the run. The branch is pushed only when its content changes. A PR already marked ready for
-review is left alone: a push made with the token of the workflow would not re-run its CI, which starts when the PR is
-marked ready. The updates and `update-command` run without the token; the tools of the updates (uv, bun, pnpm) are
-installed before, with it, only for the vulnerable lockfiles.
+failure, with the link to the run (unless `open-empty-pr: false`, in which case no empty PR is opened). The branch is
+pushed only when its content changes. A PR already marked ready for review is left alone: a push made with the token of
+the workflow would not re-run its CI, which starts when the PR is marked ready. The updates and `update-command` run
+without the token; the tools of the updates (uv, bun, pnpm) are installed before, with it, only for the vulnerable
+lockfiles.
 
 The fixes go in a workflow without `pull_request`, like the [weekly example](#weekly-security-checks-with-the-fixes):
 on a PR the job would show up among the checks as skipped, and its base would be `<n>/merge`, not a branch.

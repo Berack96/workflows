@@ -28,6 +28,10 @@ on:
         description: Mentioned (e.g. `@user`) when the PR is opened and when new advisories appear
         type: string
         default: ""
+      open-empty-pr:
+        description: Open or update a PR with an empty commit even when nothing can be updated automatically
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -151,7 +155,7 @@ jobs:
           VULNERABLE: ${{ runner.temp }}/vulnerable.txt
         run: bash -eo pipefail -c "$RUN"
       # Each vulnerable image of the Compose files moves to the newest tag of its track (same major, same number of
-      # version parts, same suffix but its numbers) if that tag has none of its advisories. One `image advisories new`
+      # version parts, same suffix but its numbers) if that tag has fewer advisories. One `image advisories [new rem]`
       # line per vulnerable image, without `new` if not fixable yet.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: |
@@ -188,14 +192,22 @@ jobs:
                 fi
               fi
             fi
-            # Used only if none of the advisories of the current image is still there, and if its reference was replaced.
-            if ! { [ -n "$new" ] && new_ids=$(scan "$new") &&
-              [ -z "$(comm -12 <(tr , '\n' <<< "$ids" | sort) <(tr , '\n' <<< "$new_ids" | sort))" ] &&
-              OLD=$image NEW=$new perl -pi -e '$n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/;
-                END { exit !$n }' "${files[@]}"; }; then
+            old_count=$(tr ',' '\n' <<< "$ids" | wc -l)
+            remaining=""
+            # Used if the newer tag reduces the number of advisories and its reference was replaced.
+            if [ -n "$new" ] && new_ids=$(scan "$new"); then
+              new_count=$([ -n "$new_ids" ] && tr ',' '\n' <<< "$new_ids" | wc -l || echo 0)
+              if (( new_count < old_count )) &&
+                OLD=$image NEW=$new perl -pi -e '$n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/;
+                  END { exit !$n }' "${files[@]}"; then
+                remaining=$new_count
+              else
+                new=""
+              fi
+            else
               new=""
             fi
-            echo "$image $ids $new" | tee -a "$RUNNER_TEMP/images.txt"
+            echo "$image $ids $new $remaining" | tee -a "$RUNNER_TEMP/images.txt"
           done < <(grep -v -e '^$' -e '\$' "$RUNNER_TEMP/images.list" | sort -u)
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: bash -eo pipefail "$RUNNER_TEMP/scan.sh" "$RUNNER_TEMP/remaining.txt"
@@ -206,11 +218,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.number }}
           MENTION: ${{ inputs.mention }}
+          OPEN_EMPTY_PR: ${{ inputs.open-empty-pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # Only the files of the repository: no `node_modules` or `target` from the updates.
           git add --update
           if git diff --cached --quiet; then
+            if [ "$OPEN_EMPTY_PR" = false ]; then
+              echo "::notice::Nothing to update automatically: skipping empty PR"
+              exit 0
+            fi
             title="chore: security checks failed"
           else
             # The packages fixed by the updates: vulnerable before, not after.
@@ -218,20 +235,21 @@ jobs:
               cut -d' ' -f1,2 "$RUNNER_TEMP/remaining.txt" | grep -vxFf - <(cut -d' ' -f1,2 "$RUNNER_TEMP/vulnerable.txt") |
                 cut -d' ' -f2
               # The name of the image, without tag and digest.
-              awk 'NF == 3 { sub(/@.*/, "", $1); sub(/:[^:\/]*$/, "", $1); print $1 }' "$RUNNER_TEMP/images.txt"
+              awk 'NF >= 3 { sub(/@.*/, "", $1); sub(/:[^:\/]*$/, "", $1); print $1 }' "$RUNNER_TEMP/images.txt"
             } | sort -u | paste -sd, | sed 's/,/, /g' || true)
             title="fix(deps): update ${names:-vulnerable dependencies}"
           fi
           advisory_cell() {
-            local ids count content
+            local ids count shown=30 content
             ids=$(tr ',' '\n' <<< "$1")
             count=$(wc -l <<< "$ids")
-            # Cap HTML links per cell so large lists stay under GitHub's 65536-char body limit;
-            # remaining IDs stay plain text so the new-advisory check still matches them.
-            content=$(awk -v max=50 '{
-              out = (NR <= max) ? "<a href=\"https://osv.dev/vulnerability/" $0 "\">" $0 "</a>" : $0
-              printf "%s%s", (NR > 1 ? " " : ""), out
+            # Cap listed advisories per cell so large image scans stay well under GitHub's 65536-char body limit.
+            content=$(awk -v max="$shown" 'NR <= max {
+              printf "%s<a href=\"https://osv.dev/vulnerability/%s\">%s</a>", (NR > 1 ? " " : ""), $0, $0
             }' <<< "$ids")
+            if [ "$count" -gt "$shown" ]; then
+              content+=" … (+$((count - shown)) more)"
+            fi
             if [ "$count" -eq 1 ]; then
               printf '%s' "$content"
             else
@@ -252,11 +270,15 @@ jobs:
           fi
           if [ -s "$RUNNER_TEMP/images.txt" ]; then
             body+=$'\n\n## Vulnerable images\n\n| Image | Advisories | Fixed |\n| --- | --- | --- |\n'
-            body+=$(while read -r image ids new; do
+            body+=$(while read -r image ids new remaining; do
               links=$(advisory_cell "$ids")
               fixed="❌ not fixable yet"
               if [ -n "$new" ]; then
-                fixed="✅ \`$new\`"
+                if [ "${remaining:-0}" -gt 0 ]; then
+                  fixed="✅ \`$new\` ($remaining remaining)"
+                else
+                  fixed="✅ \`$new\`"
+                fi
               fi
               echo "| \`$image\` | $links | $fixed |"
             done < "$RUNNER_TEMP/images.txt")
@@ -286,8 +308,8 @@ jobs:
           if [ -n "$PR" ]; then
             gh pr edit "$PR" --title "$title" --body "$body"
             # The advisories missing from the previous body are new: a comment, since an edited body notifies no one.
-            new_ids=$({ cut -d' ' -f4 "$RUNNER_TEMP/vulnerable.txt"; cut -d' ' -f2 "$RUNNER_TEMP/images.txt"; } |
-              tr ',' '\n' | sort -u | while read -r id; do
+            new_ids=$({ grep -oE 'https://osv\.dev/vulnerability/[^"]+' <<< "$body" || true; } |
+              sed 's|.*/||' | sort -u | while read -r id; do
                 [ -z "$id" ] || grep -qF -- "$id" "$RUNNER_TEMP/body.md" || echo "$id"
               done | paste -sd,)
             if [ -n "$MENTION" ] && [ -n "$new_ids" ]; then

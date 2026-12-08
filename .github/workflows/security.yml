@@ -44,6 +44,14 @@ on:
         description: Images of the `FROM` of the Dockerfiles, only outside PRs (Trivy)
         type: boolean
         default: false
+      fail-on-images:
+        description: Fail the job when container images have vulnerabilities (false keeps them as warnings in the summary)
+        type: boolean
+        default: true
+    outputs:
+      images-vulnerable:
+        description: "`true` when scanned container images have vulnerabilities, empty otherwise"
+        value: ${{ jobs.security.outputs.images-vulnerable }}
 
 permissions: {}
 
@@ -51,6 +59,8 @@ jobs:
   security:
     name: Scans
     runs-on: ubuntu-latest
+    outputs:
+      images-vulnerable: ${{ steps.report.outputs.images-vulnerable }}
     permissions:
       contents: read
       # The report as a comment on the PR.
@@ -128,8 +138,12 @@ jobs:
         if: inputs.iac
         continue-on-error: true
         run: |
-          docker run --rm --quiet -v "$PWD:/repo:ro" "$TRIVY" \
-            config -q --skip-version-check --severity HIGH,CRITICAL --exit-code 1 /repo 2>&1 |
+          ignore=()
+          for f in .trivyignore.yaml .trivyignore.yml; do
+            [ -f "$f" ] && { ignore=(--ignorefile "$f"); break; }
+          done
+          docker run --rm --quiet -v "$PWD:/repo:ro" -w /repo "$TRIVY" \
+            config -q --skip-version-check --severity HIGH,CRITICAL --exit-code 1 "${ignore[@]}" . 2>&1 |
             tee "$RUNNER_TEMP/trivy.txt"
       # cargo-deny from the official release, with fixed version and sha256 (the `digest` of the asset on GitHub).
       - id: rust
@@ -239,13 +253,15 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/images.txt"
       # Report of the results, with the output of the failed checks only: in the run summary and, on a PR, in a comment
       # that later runs update. The comment is created only when a check fails.
-      - name: Report
+      - id: report
+        name: Report
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAIL_ON_IMAGES: ${{ inputs.fail-on-images }}
           RESULTS: |
             gitleaks ${{ steps.gitleaks.outcome }} Secrets (gitleaks)
             zizmor ${{ steps.zizmor.outcome }} GitHub Actions (zizmor)
@@ -260,6 +276,7 @@ jobs:
           marker="<!-- security-report -->"
           report="$RUNNER_TEMP/report.md"
           failed=""
+          warned=""
           {
             echo "$marker"
             echo "## Security"
@@ -273,12 +290,20 @@ jobs:
                 # The checks not run (disabled, or no lockfile of that ecosystem) stay out of the report.
                 skipped) ;;
                 *)
+                  if [ "$id" = images ]; then
+                    echo "images-vulnerable=true" >> "$GITHUB_OUTPUT"
+                    if [ "$FAIL_ON_IMAGES" = false ]; then
+                      echo "| $name | ⚠️ $result |"
+                      warned="$warned $id"
+                      continue
+                    fi
+                  fi
                   echo "| $name | ❌ $result |"
                   failed="$failed $id"
                   ;;
               esac
             done <<< "$RESULTS"
-            for id in $failed; do
+            for id in $failed $warned; do
               printf '\n<details><summary>%s</summary>\n\n```\n' "$id"
               # The last lines only: a comment holds at most 65536 characters.
               tail -n 150 "$RUNNER_TEMP/$id.txt" 2>/dev/null || echo "No output: the check did not start."
