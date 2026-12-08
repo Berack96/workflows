@@ -222,11 +222,27 @@ jobs:
             } | sort -u | paste -sd, | sed 's/,/, /g' || true)
             title="fix(deps): update ${names:-vulnerable dependencies}"
           fi
+          advisory_cell() {
+            local ids count content
+            ids=$(tr ',' '\n' <<< "$1")
+            count=$(wc -l <<< "$ids")
+            # Cap HTML links per cell so large lists stay under GitHub's 65536-char body limit;
+            # remaining IDs stay plain text so the new-advisory check still matches them.
+            content=$(awk -v max=50 '{
+              out = (NR <= max) ? "<a href=\"https://osv.dev/vulnerability/" $0 "\">" $0 "</a>" : $0
+              printf "%s%s", (NR > 1 ? " " : ""), out
+            }' <<< "$ids")
+            if [ "$count" -eq 1 ]; then
+              printf '%s' "$content"
+            else
+              printf '<details><summary>%d advisories</summary>%s</details>' "$count" "$content"
+            fi
+          }
           body="Security checks of \`$BASE\` failed: [run]($RUN_URL)."
           if [ -s "$RUNNER_TEMP/vulnerable.txt" ]; then
             body+=$'\n\n## Vulnerable packages\n\n| Lockfile | Package | Version | Advisories | Fixed |\n| --- | --- | --- | --- | --- |\n'
             body+=$(while read -r lock name version ids; do
-              links=$(tr ',' '\n' <<< "$ids" | sed 's|.*|[&](https://osv.dev/vulnerability/&)|' | paste -sd' ')
+              links=$(advisory_cell "$ids")
               fixed=✅
               if grep -qF "$lock $name " "$RUNNER_TEMP/remaining.txt"; then
                 fixed=❌
@@ -237,7 +253,7 @@ jobs:
           if [ -s "$RUNNER_TEMP/images.txt" ]; then
             body+=$'\n\n## Vulnerable images\n\n| Image | Advisories | Fixed |\n| --- | --- | --- |\n'
             body+=$(while read -r image ids new; do
-              links=$(tr ',' '\n' <<< "$ids" | sed 's|.*|[&](https://osv.dev/vulnerability/&)|' | paste -sd' ')
+              links=$(advisory_cell "$ids")
               fixed="❌ not fixable yet"
               if [ -n "$new" ]; then
                 fixed="✅ \`$new\`"
@@ -273,9 +289,10 @@ jobs:
             new_ids=$({ cut -d' ' -f4 "$RUNNER_TEMP/vulnerable.txt"; cut -d' ' -f2 "$RUNNER_TEMP/images.txt"; } |
               tr ',' '\n' | sort -u | while read -r id; do
                 [ -z "$id" ] || grep -qF -- "$id" "$RUNNER_TEMP/body.md" || echo "$id"
-              done | paste -sd' ')
+              done | paste -sd,)
             if [ -n "$MENTION" ] && [ -n "$new_ids" ]; then
-              gh pr comment "$PR" --body "$MENTION new advisories: $new_ids"
+              comment_body=$(printf '%s new advisories:\n\n%s' "$MENTION" "$(advisory_cell "$new_ids")")
+              gh pr comment "$PR" --body "$(head -c 60000 <<< "$comment_body")"
             fi
           else
             gh pr create --draft --base "$BASE" --head "$BRANCH" --title "$title" --body "$body"
