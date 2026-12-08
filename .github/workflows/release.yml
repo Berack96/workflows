@@ -144,7 +144,7 @@ jobs:
           VERSION: 2.14.2
           SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/git-cliff.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 1 -o "$RUNNER_TEMP/git-cliff.tar.gz" \
             "https://github.com/orhun/git-cliff/releases/download/v$VERSION/git-cliff-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP"
