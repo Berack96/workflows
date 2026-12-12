@@ -10,7 +10,7 @@ fixes, releases and deploys, generic enough for any repository.
 - [`security-fix.yml`](#security-fixyml): draft PR with the fixes of failed security checks
 - [`release.yml`](#releaseyml): tags and GitHub releases
 - [`deploy.yml`](#deployyml): deploy to a GitHub environment
-- [`sync-skills.yml`](#sync-skillsyml): PR syncing shared agent skills and subagents from a central repository
+- [`sync.yml`](#syncyml): PR syncing shared agent skills/subagents and pinned reusable workflow versions
 - [Examples](#examples)
 
 ## Usage
@@ -362,25 +362,26 @@ With docker compose, on a self-hosted runner:
    service does not become running, or healthy if it has a healthcheck, within `wait-timeout`.
 3. `run` with the variables of the `.env` (`NAME = value` read as `NAME=value`), e.g. the migrations.
 
-## `sync-skills.yml`
+## `sync.yml`
 
-Syncs shared agent skills and subagents from a central repository into the calling repository, opening or updating a
-single PR on a fixed branch. Does nothing when the target paths are already up to date. Permissions:
-`contents: write`, `pull-requests: write`.
+Syncs shared agent skills/subagents from a central repository and bumps pinned `@vX.Y.Z` references of a reusable
+workflows repository in `.github/workflows/`, all in a single PR on a fixed branch. Does nothing when everything is
+already up to date. Permissions: `contents: write`, `pull-requests: write`.
 
 | Input | Default | |
 | --- | --- | --- |
-| `source` | `Berack96/agent-skills` | Source repository (`owner/repo`) |
+| `source` | `Berack96/agent-skills` | Source repository (`owner/repo`) for skills/agents; empty to skip |
 | `ref` | `main` | Branch or tag of the source repository |
 | `paths` | `skills:.claude/skills`<br>`agents:.claude/agents` | `source:target` directory pairs to sync, one per line |
 | `exclude` | | Relative paths or rsync patterns (one per line) preserved in the target directories |
-| `branch` | `chore/sync-skills` | Branch of the PR |
-| `title` | `chore(claude): sync skills and agents` | Title of the PR and commit |
+| `workflows-repo` | `Berack96/workflows` | Reusable workflows repository (`owner/repo`) whose `@vX.Y.Z` pins in `.github/workflows/` are bumped to the latest release; empty to skip |
+| `branch` | `chore/sync` | Branch of the PR |
+| `title` | `chore: sync skills and workflows` | Title of the PR and commit |
 | `draft` | `false` | Open the PR as a draft |
 
 | Secret | |
 | --- | --- |
-| `token` | Optional token to read a private `source` repository; defaults to `github.token` |
+| `token` | PAT or GitHub App token (`contents: write`, `pull-requests: write`, `workflows: write`). Required to update `.github/workflows/` or read a private `source`; without it, only skills/agents are synced using `github.token` |
 
 ## Examples
 
@@ -745,10 +746,10 @@ jobs:
       artifact: ${{ matrix.loader }}
 ```
 
-### Sync shared agent skills
+### Sync shared agent skills and workflows
 
 ```yaml
-name: Sync skills
+name: Sync
 
 on:
   schedule:
@@ -763,7 +764,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: Berack96/workflows/.github/workflows/sync-skills.yml@vX.Y.Z
+    uses: Berack96/workflows/.github/workflows/sync.yml@vX.Y.Z
+    secrets:
+      token: ${{ secrets.SYNC_TOKEN }}
 ```
 
 ## This repository
