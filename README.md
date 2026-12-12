@@ -10,7 +10,7 @@ fixes, releases and deploys, generic enough for any repository.
 - [`security-fix.yml`](#security-fixyml): draft PR with the fixes of failed security checks
 - [`release.yml`](#releaseyml): tags and GitHub releases
 - [`deploy.yml`](#deployyml): deploy to a GitHub environment
-- [`sync.yml`](#syncyml): PR syncing shared agent skills/subagents and pinned reusable workflow versions
+- [`sync.yml`](#syncyml): PR syncing shared agent skills/subagents
 - [Examples](#examples)
 
 ## Usage
@@ -364,9 +364,9 @@ With docker compose, on a self-hosted runner:
 
 ## `sync.yml`
 
-Syncs shared agent skills/subagents from a central repository and bumps pinned `@vX.Y.Z` references of a reusable
-workflows repository in `.github/workflows/`, all in a single PR on a fixed branch. Does nothing when everything is
-already up to date. Permissions: `contents: write`, `pull-requests: write`.
+Syncs shared agent skills/subagents from a central repository in a single PR on a fixed branch. Does nothing when
+everything is already up to date. Permissions: `contents: write`, `pull-requests: write`. The pinned versions of these
+workflows are updated by Dependabot instead (see the [example](#sync-shared-agent-skills)).
 
 | Input | Default | |
 | --- | --- | --- |
@@ -374,14 +374,13 @@ already up to date. Permissions: `contents: write`, `pull-requests: write`.
 | `ref` | `main` | Branch or tag of the source repository |
 | `paths` | `skills:.claude/skills`<br>`agents:.claude/agents` | `source:target` directory pairs to sync, one per line |
 | `exclude` | | Relative paths or rsync patterns (one per line) preserved in the target directories |
-| `workflows-repo` | `Berack96/workflows` | Reusable workflows repository (`owner/repo`) whose `@vX.Y.Z` pins in `.github/workflows/` are bumped to the latest release; empty to skip |
 | `branch` | `chore/sync` | Branch of the PR |
-| `title` | `chore: sync skills and workflows` | Title of the PR and commit |
+| `title` | `chore: sync agent skills` | Title of the PR and commit |
 | `draft` | `false` | Open the PR as a draft |
 
 | Secret | |
 | --- | --- |
-| `token` | PAT or GitHub App token (`contents: write`, `pull-requests: write`, `workflows: write`). Required to update `.github/workflows/` or read a private `source`; without it, only skills/agents are synced using `github.token` |
+| `token` | PAT or GitHub App token (`contents: write`, `pull-requests: write`). Needed to read a private `source`, or for the CI to run on the PR (a PR opened with `github.token` does not trigger workflows); defaults to `github.token` |
 
 ## Examples
 
@@ -746,14 +745,14 @@ jobs:
       artifact: ${{ matrix.loader }}
 ```
 
-### Sync shared agent skills and workflows
+### Sync shared agent skills
 
 ```yaml
 name: Sync
 
 on:
   schedule:
-    - cron: "0 6 * * 1"
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -761,12 +760,30 @@ permissions: {}
 jobs:
   sync:
     name: Sync
+    if: vars.AGENT_SKILLS_SYNC == 'true'
     permissions:
       contents: write
       pull-requests: write
     uses: Berack96/workflows/.github/workflows/sync.yml@vX.Y.Z
     secrets:
       token: ${{ secrets.SYNC_TOKEN }}
+```
+
+The sync runs only with the repository variable `AGENT_SKILLS_SYNC` set to `true` (**Settings → Secrets and variables
+→ Actions → Variables**): otherwise the job is skipped and uses no runner minutes. Each run takes a few seconds (billed
+as one minute on private repositories). The pinned `@vX.Y.Z` versions of these workflows are updated by Dependabot,
+in `.github/dependabot.yml`:
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
 ```
 
 ## This repository
