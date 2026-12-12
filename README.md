@@ -10,6 +10,7 @@ fixes, releases and deploys, generic enough for any repository.
 - [`security-fix.yml`](#security-fixyml): draft PR with the fixes of failed security checks
 - [`release.yml`](#releaseyml): tags and GitHub releases
 - [`deploy.yml`](#deployyml): deploy to a GitHub environment
+- [`sync-skills.yml`](#sync-skillsyml): PR syncing shared agent skills and subagents from a central repository
 - [Examples](#examples)
 
 ## Usage
@@ -360,6 +361,26 @@ With docker compose, on a self-hosted runner:
 2. `docker compose -p <project> -f <compose> --env-file <.env> build`, then `up -d --wait`: the deploy fails if a
    service does not become running, or healthy if it has a healthcheck, within `wait-timeout`.
 3. `run` with the variables of the `.env` (`NAME = value` read as `NAME=value`), e.g. the migrations.
+
+## `sync-skills.yml`
+
+Syncs shared agent skills and subagents from a central repository into the calling repository, opening or updating a
+single PR on a fixed branch. Does nothing when the target paths are already up to date. Permissions:
+`contents: write`, `pull-requests: write`.
+
+| Input | Default | |
+| --- | --- | --- |
+| `source` | `Berack96/agent-skills` | Source repository (`owner/repo`) |
+| `ref` | `main` | Branch or tag of the source repository |
+| `paths` | `skills:.claude/skills`<br>`agents:.claude/agents` | `source:target` directory pairs to sync, one per line |
+| `exclude` | | Relative paths or rsync patterns (one per line) preserved in the target directories |
+| `branch` | `chore/sync-skills` | Branch of the PR |
+| `title` | `chore(claude): sync skills and agents` | Title of the PR and commit |
+| `draft` | `false` | Open the PR as a draft |
+
+| Secret | |
+| --- | --- |
+| `token` | Optional token to read a private `source` repository; defaults to `github.token` |
 
 ## Examples
 
@@ -722,6 +743,27 @@ jobs:
       path: ${{ matrix.loader }}
       deps: gradle
       artifact: ${{ matrix.loader }}
+```
+
+### Sync shared agent skills
+
+```yaml
+name: Sync skills
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: Berack96/workflows/.github/workflows/sync-skills.yml@vX.Y.Z
 ```
 
 ## This repository

@@ -15,7 +15,7 @@ Everything is **in English**: code, comments, README, commit messages, titles an
 - **Bare minimum**: of what was asked, implement the smallest version that works; bugs found along the way are reported at the end, not fixed on your own initiative. Before calling it done, self-check the diff with the `minimal-code` skill.
 - **Do not be minimal on**: input validation at trust boundaries, error handling that prevents data loss, security measures, basic accessibility, anything explicitly asked for.
 - **Autonomy**: go ahead with code changes without asking for confirmation; ask only if two readings of the task lead to substantially different work.
-- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged through PRs. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; the scope, mandatory in PR titles, is the name of the workflow touched without extension (`pr-title`, `test`, `security`, `security-fix`, `release`, `deploy`), `settings`, or `claude` for `.claude/`.
+- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged through PRs. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; the scope, mandatory in PR titles, is the name of the workflow touched without extension (`pr-title`, `test`, `security`, `security-fix`, `release`, `deploy`, `sync-skills`), `settings`, or `claude` for `.claude/`.
 
 ### When a new feature is requested
 
