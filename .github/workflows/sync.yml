@@ -1,0 +1,177 @@
+# Syncs shared agent skills/subagents from a central repository and bumps pinned reusable workflow versions in a single
+# PR on a fixed branch. Does nothing when everything is already up to date.
+name: Sync
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        description: Source repository (`owner/repo`) containing the canonical skills and agents; empty to skip
+        type: string
+        default: Berack96/agent-skills
+      ref:
+        description: Branch or tag of the source repository to sync from
+        type: string
+        default: main
+      paths:
+        description: "`source:target` directory pairs to sync, one per line"
+        type: string
+        default: |
+          skills:.claude/skills
+          agents:.claude/agents
+      exclude:
+        description: Relative paths or rsync patterns (one per line) preserved in the target directories
+        type: string
+        default: ""
+      workflows-repo:
+        description: Reusable workflows repository (`owner/repo`) whose `@vX.Y.Z` pins in `.github/workflows/` are updated to the latest release (requires `secrets.token` with `workflows` scope); empty to skip
+        type: string
+        default: Berack96/workflows
+      branch:
+        description: Branch of the PR
+        type: string
+        default: chore/sync
+      title:
+        description: Title of the PR and commit
+        type: string
+        default: "chore: sync skills and workflows"
+      draft:
+        description: Open the PR as a draft
+        type: boolean
+        default: false
+    secrets:
+      token:
+        description: PAT or GitHub App token (`contents: write`, `pull-requests: write`, and `workflows: write` to update `.github/workflows/` or read a private `source`); defaults to `github.token` (skills only)
+        required: false
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: sync-${{ inputs.branch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.source != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.source }}
+          ref: ${{ inputs.ref }}
+          path: _sync_source
+          token: ${{ secrets.token || github.token }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.token || github.token }}
+          CUSTOM_TOKEN: ${{ secrets.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ github.ref_name }}
+          SOURCE: ${{ inputs.source }}
+          REF: ${{ inputs.ref }}
+          PATHS: ${{ inputs.paths }}
+          EXCLUDE: ${{ inputs.exclude }}
+          WORKFLOWS_REPO: ${{ inputs.workflows-repo }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          notes=()
+          targets=()
+
+          if [ -n "$SOURCE" ]; then
+            source_sha=$(git -C _sync_source rev-parse --short HEAD)
+            source_full=$(git -C _sync_source rev-parse HEAD)
+
+            excludes=()
+            while IFS= read -r pattern; do
+              [ -n "$pattern" ] || continue
+              excludes+=(--exclude "$pattern")
+            done <<< "$EXCLUDE"
+
+            while IFS= read -r entry; do
+              [ -n "$entry" ] || continue
+              src=${entry%%:*}
+              dst=${entry#*:}
+              if [ -z "$src" ] || [ -z "$dst" ] || [ "$src" = "$entry" ]; then
+                echo "::error::Invalid paths entry (expected source:target): $entry"
+                exit 1
+              fi
+              case "$src" in /*|*..*) echo "::error::Unsafe source path: $src"; exit 1 ;; esac
+              case "$dst" in /*|*..*) echo "::error::Unsafe target path: $dst"; exit 1 ;; esac
+              if [ ! -d "_sync_source/$src" ]; then
+                echo "::error::Source directory not found in $SOURCE@$REF: $src"
+                exit 1
+              fi
+              mkdir -p "$dst"
+              rsync -a --delete "${excludes[@]}" "_sync_source/$src/" "$dst/"
+              targets+=("$dst")
+            done <<< "$PATHS"
+
+            rm -rf _sync_source
+            if [ "${#targets[@]}" -gt 0 ]; then
+              git add -A -- "${targets[@]}"
+              if ! git diff --cached --quiet -- "${targets[@]}"; then
+                notes+=("- Synced shared skills/agents from [\`$SOURCE@$source_sha\`](https://github.com/$SOURCE/tree/$source_full) (\`$REF\`).")
+              fi
+            fi
+          fi
+
+          if [ -n "$WORKFLOWS_REPO" ] && [ -d .github/workflows ]; then
+            if [ -z "$CUSTOM_TOKEN" ]; then
+              echo "::notice::Skipping $WORKFLOWS_REPO version updates: pass secrets.token with workflows permission to update .github/workflows/"
+            else
+              latest_tag=$(gh api "repos/$WORKFLOWS_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+              if [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                repo_escaped=$(printf '%s' "$WORKFLOWS_REPO" | sed 's/[.[\*^$()+?{|}\/]/\\&/g')
+                for wf in .github/workflows/*.yml .github/workflows/*.yaml; do
+                  [ -f "$wf" ] || continue
+                  sed -E -i "s|(${repo_escaped}/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@)v[0-9]+\.[0-9]+\.[0-9]+|\1${latest_tag}|g" "$wf"
+                done
+                git add -A -- .github/workflows
+                if ! git diff --cached --quiet -- .github/workflows; then
+                  notes+=("- Updated \`$WORKFLOWS_REPO\` references in \`.github/workflows/\` to [\`$latest_tag\`](https://github.com/$WORKFLOWS_REPO/releases/tag/$latest_tag).")
+                fi
+              else
+                echo "::notice::No stable vX.Y.Z release found in $WORKFLOWS_REPO (got: ${latest_tag:-none})"
+              fi
+            fi
+          fi
+
+          if git diff --cached --quiet; then
+            echo "Everything is already up to date"
+            exit 0
+          fi
+
+          body=$(printf '%s\n' "${notes[@]}")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -q -m "$TITLE"
+
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --quiet origin "$BRANCH" 2> /dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "$BRANCH has this content already: no push"
+          else
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --force origin "$BRANCH"
+          fi
+
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --title "$TITLE" --body "$body"
+          else
+            args=(--base "$BASE" --head "$BRANCH" --title "$TITLE" --body "$body")
+            if [ "$DRAFT" = true ]; then
+              args+=(--draft)
+            fi
+            gh pr create "${args[@]}"
+          fi
