@@ -37,7 +37,7 @@ on:
         default: false
     secrets:
       token:
-        description: PAT or GitHub App token (`contents: write`, `pull-requests: write`) to read a private `source` or to run the CI on the PR; defaults to `github.token`
+        description: "PAT or GitHub App token (`contents: write`, `pull-requests: write`) to read a private `source` or to run the CI on the PR; defaults to `github.token`"
         required: false
 
 permissions: {}
