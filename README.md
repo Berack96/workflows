@@ -372,7 +372,8 @@ workflows are updated by Dependabot instead (see the [example](#sync-shared-agen
 | --- | --- | --- |
 | `source` | `Berack96/agent-skills` | Source repository (`owner/repo`) for skills/agents; empty to skip |
 | `ref` | `main` | Branch or tag of the source repository |
-| `paths` | `skills:.claude/skills`<br>`agents:.claude/agents` | `source:target` directory pairs to sync, one per line |
+| `paths` | `skills:.agents/skills`<br>`skills:.claude/skills` | `source:target` directory pairs to sync, one per line |
+| `symlink` | `true` | When a source has more than one target, the later targets become relative symlinks to the first one; `false` copies to every target (needed on Windows checkouts without `core.symlinks`). A symlinked target replaces the directory, local files included |
 | `exclude` | | Relative paths or rsync patterns (one per line) preserved in the target directories |
 | `branch` | `chore/sync` | Branch of the PR |
 | `title` | `chore: sync agent skills` | Title of the PR and commit |
