@@ -17,8 +17,12 @@ on:
         description: "`source:target` directory pairs to sync, one per line"
         type: string
         default: |
+          skills:.agents/skills
           skills:.claude/skills
-          agents:.claude/agents
+      symlink:
+        description: When a source directory has more than one target, make the later targets relative symlinks to the first one instead of copies
+        type: boolean
+        default: true
       exclude:
         description: Relative paths or rsync patterns (one per line) preserved in the target directories
         type: string
@@ -73,6 +77,7 @@ jobs:
           SOURCE: ${{ inputs.source }}
           REF: ${{ inputs.ref }}
           PATHS: ${{ inputs.paths }}
+          SYMLINK: ${{ inputs.symlink }}
           EXCLUDE: ${{ inputs.exclude }}
           BRANCH: ${{ inputs.branch }}
           TITLE: ${{ inputs.title }}
@@ -80,6 +85,7 @@ jobs:
         run: |
           notes=()
           targets=()
+          declare -A first=()
 
           if [ -n "$SOURCE" ]; then
             source_sha=$(git -C _sync_source rev-parse --short HEAD)
@@ -105,8 +111,16 @@ jobs:
                 echo "::error::Source directory not found in $SOURCE@$REF: $src"
                 exit 1
               fi
-              mkdir -p "$dst"
-              rsync -a --delete "${excludes[@]}" "_sync_source/$src/" "$dst/"
+              if [ "$SYMLINK" = true ] && [ -n "${first[$src]:-}" ]; then
+                rm -rf "$dst"
+                mkdir -p "$(dirname "$dst")"
+                ln -s "$(realpath -m --relative-to="$(dirname "$dst")" "${first[$src]}")" "$dst"
+              else
+                if [ -L "$dst" ]; then rm "$dst"; fi
+                mkdir -p "$dst"
+                rsync -a --delete "${excludes[@]}" "_sync_source/$src/" "$dst/"
+                first[$src]=$dst
+              fi
               targets+=("$dst")
             done <<< "$PATHS"
 
