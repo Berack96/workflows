@@ -105,7 +105,7 @@ the checks run even after a failed one. Permissions: `contents: read`, `pull-req
 | `javascript` | `true` | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` (OSV-Scanner) |
 | `java` | `true` | `pom.xml`, `gradle.lockfile` (OSV-Scanner; Gradle needs dependency locking) |
 | `go` | `true` | `go.mod` (OSV-Scanner) |
-| `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy) |
+| `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy; honors the same ignore files as `iac`: `expired_at` in `.trivyignore.yaml` makes an exception temporary) |
 | `base-images` | `false` | The image of each `FROM` of the Dockerfiles (`Dockerfile`, `*.Dockerfile`, `Dockerfile.*`), like `images`. Only scanned: `security-fix.yml` does not update them |
 | `fail-on-images` | `true` | Fail the job when `images` finds vulnerabilities (`false` keeps them as a warning `⚠️` in the summary and sets the `images-vulnerable` output) |
 
@@ -146,10 +146,11 @@ Permissions: `contents: write`, `pull-requests: write`.
 2. The ones of the built-in ecosystems are updated, only them and as far as the version ranges of the manifests allow.
    A failed update does not stop the others.
 3. `update-command` runs, for everything else.
-4. Each image of the Compose files with high or critical CVEs (with a fix) moves to the newest tag of its track: same
-   major, same number of version parts, same suffix apart from its numbers (`1.27.3-alpine` → `1.28.0-alpine`,
-   `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has one. The new tag is used when it has
-   fewer advisories than the current one; otherwise the image is listed as not fixable yet.
+4. Each image of the Compose files with high or critical CVEs (with a fix, not in the Trivy ignore file) moves to the
+   newest tag of its track: same major, same number of version parts, same suffix apart from its numbers
+   (`1.27.3-alpine` → `1.28.0-alpine`, `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has
+   one. The new tag is used when it has fewer advisories than the current one; otherwise the image is listed as not
+   fixable yet.
 5. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
    advisories (capped per cell to stay within GitHub's PR body limit).
 
