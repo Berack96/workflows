@@ -231,6 +231,10 @@ jobs:
                   if (toupper($(i + 1)) == "AS") stages[tolower($(i + 2))] = 1
                 }' "${files[@]}" >> "$RUNNER_TEMP/images.list"
             fi
+            ignore=()
+            for f in .trivyignore.yaml .trivyignore.yml; do
+              [ -f "$f" ] && { ignore=(--ignorefile "$f"); break; }
+            done
             while read -r image; do
               if [[ $image == *'$'* ]]; then
                 echo "::warning::$image: not scannable, the reference has a variable"
@@ -242,9 +246,9 @@ jobs:
               fi
               # The database is downloaded once, for all the images.
               # Exit code 2 for vulnerabilities; any other failure (network, rate limit) is only a warning.
-              docker run --rm --quiet -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY" \
+              docker run --rm --quiet -v "$PWD:/repo:ro" -w /repo -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY" \
                 image -q --skip-version-check --image-src remote --severity HIGH,CRITICAL --ignore-unfixed \
-                --exit-code 2 "$image" < /dev/null || case $? in
+                --exit-code 2 "${ignore[@]}" "$image" < /dev/null || case $? in
                 2) status=1 ;;
                 *) echo "::warning::$image: the scan failed" ;;
               esac

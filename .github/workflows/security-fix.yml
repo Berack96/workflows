@@ -159,9 +159,14 @@ jobs:
       # line per vulnerable image, without `new` if not fixable yet.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: |
+          ignore=()
+          for f in .trivyignore.yaml .trivyignore.yml; do
+            [ -f "$f" ] && { ignore=(--ignorefile "$f"); break; }
+          done
           scan() {
-            docker run --rm --quiet -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY" image -q --skip-version-check \
-              --image-src remote --severity HIGH,CRITICAL --ignore-unfixed --format json "$1" < /dev/null |
+            docker run --rm --quiet -v "$PWD:/repo:ro" -w /repo -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY" \
+              image -q --skip-version-check --image-src remote --severity HIGH,CRITICAL --ignore-unfixed \
+              --format json "${ignore[@]}" "$1" < /dev/null |
               jq -r '[.Results[]?.Vulnerabilities[]?.VulnerabilityID] | unique | join(",")'
           }
           crane() { docker run --rm --quiet "$CRANE" "$@" < /dev/null; }
