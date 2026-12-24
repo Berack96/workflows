@@ -105,7 +105,7 @@ the checks run even after a failed one. Permissions: `contents: read`, `pull-req
 | `javascript` | `true` | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` (OSV-Scanner) |
 | `java` | `true` | `pom.xml`, `gradle.lockfile` (OSV-Scanner; Gradle needs dependency locking) |
 | `go` | `true` | `go.mod` (OSV-Scanner) |
-| `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy; honors the same ignore files as `iac`, where `expired_at` in the YAML one makes an exception temporary) |
+| `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy; honors the same ignore files as `iac`: `expired_at` in `.trivyignore.yaml` makes an exception temporary) |
 | `base-images` | `false` | The image of each `FROM` of the Dockerfiles (`Dockerfile`, `*.Dockerfile`, `Dockerfile.*`), like `images`. Only scanned: `security-fix.yml` does not update them |
 | `fail-on-images` | `true` | Fail the job when `images` finds vulnerabilities (`false` keeps them as a warning `⚠️` in the summary and sets the `images-vulnerable` output) |
 
