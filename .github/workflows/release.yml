@@ -50,6 +50,10 @@ on:
         description: Artifacts whose files are attached to the GitHub release, a name or a glob like `build-*` (with `from`, they replace the files of the promoted release with the same name)
         type: string
         default: ""
+      assets-tag:
+        description: Put the tag of the run in the names of the attached files, in place of the promoted tag or before the platform and the extension
+        type: boolean
+        default: false
       assets-notes:
         description: Text added to the release notes when there are attached files
         type: string
@@ -119,6 +123,7 @@ jobs:
       MOVING_TAG: ${{ inputs.moving-tag }}
       GITHUB_RELEASE: ${{ inputs.github-release }}
       PROJECT_PATH: ${{ inputs.path }}
+      ASSETS_TAG: ${{ inputs.assets-tag }}
       ASSETS_NOTES: ${{ inputs.assets-notes }}
       CLIFF_CONFIG: ${{ inputs.cliff-config }}
       DEPS: ${{ inputs.deps }}
@@ -347,6 +352,36 @@ jobs:
               fi
             done
             render "$1"
+          }
+
+          # Name of the attached file $1 of tag $2: the promoted tag $3 in it becomes $2. With `assets-tag`, a name without
+          # $2 gets it before the platform (`app-windows.zip`), or else before the extension.
+          asset_name() {
+            local name=$1 tag=$2 source=${3:-} other='[^A-Za-z0-9._+-]' ext="" rest="" separator
+            local exts='(\.[a-z][a-z0-9]*|\.7z)(\.(gz|bz2|xz|zst|sha256|sha512|md5|sig|asc|minisig|pem|blockmap|zsync))*$'
+            local platforms='[-_](windows|win|linux|macos|mac|darwin|osx|android|ios|x86|x64|amd64|i[36]86|aarch64|arm|armv[67]l?|universal)[0-9]*([-_].*)?$'
+            if [ "$ASSETS_TAG" = true ]; then
+              # A file name cannot hold every character of a tag (`/`), and GitHub renames the special ones.
+              tag=${tag//$other/-}
+              name=${name//"$2"/"$tag"}
+              name=${name//"$source"/"${source//$other/-}"}
+              source=${source//$other/-}
+            fi
+            name=${name//"$source"/"$tag"}
+            # Followed by a digit it is another tag: `v1.2.3` in `v1.2.30`.
+            if [ "$ASSETS_TAG" = true ] && [[ "$name." != *"$tag"[!0-9]* ]]; then
+              if [[ ${name,,} =~ $exts ]]; then
+                ext=${name: -${#BASH_REMATCH[0]}}
+                name=${name%"$ext"}
+              fi
+              if [[ ${name,,} =~ $platforms ]]; then
+                rest=${name: -${#BASH_REMATCH[0]}}
+                name=${name%"$rest"}
+              fi
+              separator=${rest:0:1}
+              name+=${separator:--}$tag$rest$ext
+            fi
+            printf '%s\n' "$name"
           }
 
           # Release notes of the commits after release $1 up to $2, for tag $3, with $4 attached files.
@@ -749,6 +784,19 @@ jobs:
           pattern: ${{ inputs.artifact }}
           merge-multiple: true
           path: dist
+      - if: steps.target.outputs.skip != 'true' && !inputs.dry-run && inputs.github-release != 'none' && inputs.artifact != '' && inputs.assets-tag
+        env:
+          TARGET: ${{ steps.target.outputs.tag }}
+        run: |
+          source "$RUNNER_TEMP/release.sh"
+          shopt -s nullglob
+          for file in dist/*; do
+            name=$(asset_name "$(basename "$file")" "$TARGET")
+            if [ "$file" != "dist/$name" ]; then
+              [ ! -e "dist/$name" ] || { echo "::error::two artifact files would be called $name"; exit 1; }
+              mv "$file" "dist/$name"
+            fi
+          done
       # The files of the GitHub release of the promoted tag, if it is still there: a pre-release is only on the latest.
       # The promoted tag in their names becomes the new one, and the artifacts of the run, already in `dist`, win.
       - if: steps.target.outputs.skip != 'true' && !inputs.dry-run && inputs.from != '' && inputs.github-release != 'none'
@@ -756,6 +804,8 @@ jobs:
           SOURCE: ${{ steps.target.outputs.source }}
           TARGET: ${{ steps.target.outputs.tag }}
         run: |
+          source "$RUNNER_TEMP/release.sh"
+          declare -A moved
           mkdir -p dist "$RUNNER_TEMP/promoted"
           # A release without files is not an error: `gh release download` would fail on it.
           if ! assets=$(gh release view "$SOURCE" --json assets --jq '.assets | length' 2> /dev/null); then
@@ -763,12 +813,15 @@ jobs:
           elif [ "$assets" -gt 0 ]; then
             gh release download "$SOURCE" --dir "$RUNNER_TEMP/promoted"
             for file in "$RUNNER_TEMP/promoted"/*; do
-              name=$(basename "$file")
-              name=${name//"$SOURCE"/"$TARGET"}
-              if [ -e "dist/$name" ]; then
+              name=$(asset_name "$(basename "$file")" "$TARGET" "$SOURCE")
+              if [ "$ASSETS_TAG" = true ] && [ -n "${moved[$name]+set}" ]; then
+                echo "::error::two files of $SOURCE would be called $name"
+                exit 1
+              elif [ -e "dist/$name" ]; then
                 echo "$name: the one of the artifacts"
               else
                 mv "$file" "dist/$name"
+                moved[$name]=1
               fi
             done
           fi
