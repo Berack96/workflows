@@ -81,13 +81,22 @@ jobs:
       - if: steps.pr.outputs.skip != 'true'
         run: |
           touch "$RUNNER_TEMP/rules.tsv"
-          config=""
-          for f in .github/security-fix.yml .github/security-fix.yaml; do
-            [ -f "$f" ] && { config=$f; break; }
-          done
-          [ -n "$config" ] || exit 0
+          config=.github/security-fix.yml
+          if [ -f .github/security-fix.yaml ]; then
+            if [ -f "$config" ]; then
+              echo "::error::both $config and .github/security-fix.yaml exist: keep only one"
+              exit 1
+            fi
+            config=.github/security-fix.yaml
+          fi
+          [ -f "$config" ] || exit 0
           if ! json=$(yq -o=json "$config" 2>&1); then
             echo "::error file=$config::$config is not valid YAML: ${json//$'\n'/ }"
+            exit 1
+          fi
+          # The conversion to JSON keeps only the last of the duplicate keys.
+          if [ -n "$(yq '.. | select(kind == "map") | keys | select(length != (unique | length))' "$config")" ]; then
+            echo "::error file=$config::$config has duplicate keys"
             exit 1
           fi
           if ! error=$(jq -rs '
@@ -222,6 +231,8 @@ jobs:
           while read -r image; do
             ref=${image%@*}
             name=$(sed -E 's/:[^:/]*$//' <<< "$ref")
+            # An empty key is an error in bash.
+            name=${name:-_}
             used[$name]=1
             version=${versions[$name]:-}
             ids=$(scan "$image") || { echo "::warning::$image: the scan failed"; continue; }
@@ -380,7 +391,7 @@ jobs:
           if [ -n "$PR" ]; then
             gh pr edit "$PR" --title "$title" --body "$body"
             # The advisories missing from the previous body are new: a comment, since an edited body notifies no one.
-            new_ids=$({ grep -oE 'https://osv\.dev/vulnerability/[^"]+' <<< "$body" || true; } |
+            new_ids=$({ grep -oE 'href="https://osv\.dev/vulnerability/[^"]+' <<< "$body" || true; } |
               sed 's|.*/||' | sort -u | while read -r id; do
                 [ -z "$id" ] || grep -qF -- "$id" "$RUNNER_TEMP/body.md" || echo "$id"
               done | paste -sd,)

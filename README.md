@@ -184,7 +184,7 @@ on a PR the job would show up among the checks as skipped, and its base would be
 ### Images excluded or pinned
 
 `.github/security-fix.yml` (or `.yaml`) in the calling repository, for the images that must not follow their whole
-major. Optional: without it every image is updated.
+major. Optional: without it the images follow the rules above.
 
 ```yaml
 images:
@@ -205,8 +205,8 @@ images:
 | `expired_at` | From this date (UTC) the rule is ignored, with a warning in the run |
 
 These images are still scanned and listed in the PR with their advisories and their rule, and `security.yml` still
-reports them: to hide an advisory use `.trivyignore.yaml`. A malformed file (invalid YAML, unknown keys, wrong values)
-fails the job before any update; a rule that matches no image is a warning.
+reports them: to hide an advisory use `.trivyignore.yaml`. A malformed file (invalid YAML, unknown or duplicate keys,
+wrong values) or both file names at once fail the job before any update; a rule that matches no image is a warning.
 
 ## `release.yml`
 
