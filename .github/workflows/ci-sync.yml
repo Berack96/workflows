@@ -1,0 +1,22 @@
+# Shared agent skills of this repository, from `Berack96/agent-skills`: a PR every day they changed, and by hand.
+name: Sync
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/sync.yml
+    with:
+      exclude: __pycache__/
+      title: "chore(claude): sync agent skills"
+    secrets:
+      token: ${{ secrets.SYNC_TOKEN }}
