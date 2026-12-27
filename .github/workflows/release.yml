@@ -309,9 +309,8 @@ jobs:
           }
 
           # Next tag of template $1 for commit $2. `{X}.{Y}.{Z}`: the latest release with the strongest bump of the commits
-          # after it, no bump if the release is on commit $2: $MAJOR or `!` -> X (`!` -> Y in
-          # `0.x`), `feat` or a breaking changes note -> Y, other -> Z. Dates: the commit date in UTC. `{N}`: one more than
-          # the latest tag with the same other values, from 1.
+          # after it, none if it is on commit $2. Dates: the commit date in UTC. `{N}`: one more than the latest tag with
+          # the same other values, from 1.
           next_tag() {
             local lits keys release key subjects breaking partial re tag n=0
             local -A values
@@ -664,12 +663,14 @@ jobs:
           import re
           import subprocess
           import sys
+          import time
 
           REF = "refs/notes/breaking"
           # Lines at the end of a description that are not part of its last section.
           FOOTER = r"(close[sd]?|fix(e[sd])?|resolve[sd]?):? (\S*#\d+|https://\S+/issues/\d+)[.,]?|🤖 Generated with .*"
 
 
+          # The title check has the same function.
           def section(body):
               """Text of the `## Breaking changes` section of a PR description, empty if there is none."""
               out, fence, comment, inside = [], "", False, False
@@ -699,7 +700,7 @@ jobs:
                       elif re.fullmatch(FOOTER, line.strip(), re.I):
                           continue
                   if inside:
-                      out.append(line.rstrip())
+                      out.append(line if line.strip() else "")
               return "\n".join(out).strip("\n")
 
 
@@ -710,24 +711,30 @@ jobs:
           def record(args: list[str]) -> None:
               noted = {line.split()[1] for line in run("git", "notes", f"--ref={REF}", "list").splitlines()}
               commits = [line.split(" ", 1) for line in run("git", "log", "--format=%H %s", *args).split("\n") if line]
-              commits = [(sha, subject) for sha, subject in commits if sha not in noted]
+              newest = commits[0][0] if commits else ""
               owner, name = os.environ["GH_REPO"].split("/")
               notes = b""
-              for start in range(0, len(commits), 50):
-                  batch = commits[start : start + 50]
-                  prs = "... on Commit { associatedPullRequests(first: 10) { nodes { body mergeCommit { oid } } } }"
-                  objects = " ".join(f'c{sha}: object(oid: "{sha}") {{ {prs} }}' for sha, _ in batch)
-                  query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {objects} }} }}"
-                  found = json.loads(run("gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"query={query}"))
-                  for sha, subject in batch:
-                      nodes = found["data"]["repository"][f"c{sha}"]["associatedPullRequests"]["nodes"]
-                      if not nodes and re.search(r"\(#\d+\)$", subject):
-                          # GitHub may not have linked a new commit to its PR yet: a note would be final.
-                          print(f"{sha}: its PR is not there yet, no note")
-                          continue
-                      merged = (pr for pr in nodes if pr["mergeCommit"] and pr["mergeCommit"]["oid"] == sha)
-                      text = section(next(merged, {"body": ""})["body"]).encode()
-                      notes += b"N inline %s\ndata %d\n%s\n" % (sha.encode(), len(text), text)
+              for delay in (0, 5, 10):
+                  time.sleep(delay)
+                  commits = [(sha, subject) for sha, subject in commits if sha not in noted]
+                  for start in range(0, len(commits), 50):
+                      batch = commits[start : start + 50]
+                      prs = "... on Commit { associatedPullRequests(first: 10) { nodes { body mergeCommit { oid } } } }"
+                      objects = " ".join(f'c{sha}: object(oid: "{sha}") {{ {prs} }}' for sha, _ in batch)
+                      query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {objects} }} }}"
+                      found = json.loads(run("gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"query={query}"))
+                      for sha, subject in batch:
+                          nodes = found["data"]["repository"][f"c{sha}"]["associatedPullRequests"]["nodes"]
+                          merged = [pr for pr in nodes if pr["mergeCommit"] and pr["mergeCommit"]["oid"] == sha]
+                          if not merged and re.search(r"\(#\d+\)$", subject):
+                              print(f"{sha}: no merged PR found, no note")
+                              continue
+                          text = section(merged[0]["body"] if merged else "").encode()
+                          notes += b"N inline %s\ndata %d\n%s\n" % (sha.encode(), len(text), text)
+                          noted.add(sha)
+                  # GitHub may take a moment to link the commit just merged to its PR, and a note is final.
+                  if not newest or newest in noted:
+                      break
               if notes:
                   author = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
                   parent = run("git", "for-each-ref", f"--format=from {REF}^0", REF)

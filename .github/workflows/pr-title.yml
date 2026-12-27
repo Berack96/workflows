@@ -67,7 +67,7 @@ jobs:
                       elif re.fullmatch(FOOTER, line.strip(), re.I):
                           continue
                   if inside:
-                      out.append(line.rstrip())
+                      out.append(line if line.strip() else "")
               return "\n".join(out).strip("\n")
 
 
