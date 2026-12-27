@@ -791,4 +791,5 @@ updates:
 ## This repository
 
 The `ci-*.yml` workflows run the workflows above on this repository itself: PR title, security checks (on PRs, and
-weekly with the fixes on `main`), preview tags `vYYYY.MM-preview.NNN` on `main` and releases `vX.Y.Z` by hand.
+weekly with the fixes on `main`), preview tags `vYYYY.MM-preview.NNN` on `main`, releases `vX.Y.Z` by hand, and the
+daily sync of its own agent skills.
