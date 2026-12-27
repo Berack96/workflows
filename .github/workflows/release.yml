@@ -58,6 +58,10 @@ on:
         description: git-cliff config of the release notes (empty for the bundled one)
         type: string
         default: ""
+      major:
+        description: Bump `{X}` whatever the commits say, the way to `1.0.0`
+        type: boolean
+        default: false
       dry-run:
         description: Only compute the tag, in the `tag` output, without creating tags and releases (for a build that needs its version)
         type: boolean
@@ -125,6 +129,7 @@ jobs:
       DEPS_ROOT: ${{ inputs.deps-root }}
       PATHS_COMMAND: ${{ inputs.paths-command }}
       PRUNE_KEEP: ${{ inputs.prune-keep }}
+      MAJOR: ${{ inputs.major }}
     steps:
       # Private repositories have no environment reviewers: only an admin of the repository runs it by hand.
       - if: github.event_name == 'workflow_dispatch'
@@ -305,9 +310,9 @@ jobs:
           }
 
           # Next tag of template $1 for commit $2. `{X}.{Y}.{Z}`: the latest release with the strongest bump of the commits
-          # after it, no bump if the release is on commit $2: `!` -> X (Y in `0.x`), `feat` or a
-          # breaking changes note -> Y, other -> Z. Dates: the commit date in UTC. `{N}`: one more than the latest tag with
-          # the same other values, from 1.
+          # after it, no bump if the release is on commit $2: $MAJOR or `!` -> X (`!` -> Y in
+          # `0.x`), `feat` or a breaking changes note -> Y, other -> Z. Dates: the commit date in UTC. `{N}`: one more than
+          # the latest tag with the same other values, from 1.
           next_tag() {
             local lits keys release key subjects breaking partial re tag n=0
             local -A values
@@ -329,7 +334,8 @@ jobs:
               if [ -n "$release" ] && [ "$1" != "$release_tag" ] &&
                 [ "$(git rev-parse "$release^{commit}")" = "$(git rev-parse "$2^{commit}")" ]; then
                 :
-              elif [ "${values[X]}" -gt 0 ] && grep -qE '^[a-z]+(\([^)]*\))?!:' <<< "$subjects"; then
+              elif [ "$MAJOR" = true ] ||
+                { [ "${values[X]}" -gt 0 ] && grep -qE '^[a-z]+(\([^)]*\))?!:' <<< "$subjects"; }; then
                 values[X]=$((values[X] + 1)) values[Y]=0 values[Z]=0
               elif grep -qE '^(feat(\([^)]*\))?|[a-z]+(\([^)]*\))?!):' <<< "$subjects" || [[ $breaking == *[![:space:]]* ]]; then
                 values[Y]=$((values[Y] + 1)) values[Z]=0
