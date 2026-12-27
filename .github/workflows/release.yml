@@ -208,6 +208,7 @@ jobs:
           # A failure inside `$(...)` stops the step, as everywhere else.
           shopt -s inherit_errexit
           release_tag=${RELEASE_TAG:-$TAG}
+          breaking_ref=refs/notes/breaking
           cliff_config=${CLIFF_CONFIG:-$RUNNER_TEMP/cliff.toml}
           # The directories and files of the project, from the Setup step.
           mapfile -t paths < "$RUNNER_TEMP/paths.txt"
@@ -402,6 +403,13 @@ jobs:
               echo "Deleting $tag"
               gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag" || echo "::warning::could not delete the tag $tag"
             done
+          }
+
+          # Git with the token, which the checkout does not keep.
+          git_remote() {
+            local auth
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"
           }
 
           # Creates an annotated tag so GitHub orders a promotion by the Action run time, not the commit time.
@@ -635,6 +643,90 @@ jobs:
               main()
           EOF
 
+          cat > "$RUNNER_TEMP/breaking.py" << 'EOF'
+          """The `## Breaking changes` sections of the PRs, one git note per commit in refs/notes/breaking.
+          `record <git log args>`: adds the notes of the commits without one, empty if their PR has no section."""
+
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          REF = "refs/notes/breaking"
+          # Lines at the end of a description that are not part of its last section.
+          FOOTER = r"(close[sd]?|fix(e[sd])?|resolve[sd]?):? (\S*#\d+|https://\S+/issues/\d+)[.,]?|🤖 Generated with .*"
+
+
+          def section(body):
+              """Text of the `## Breaking changes` section of a PR description, empty if there is none."""
+              out, fence, comment, inside = [], "", False, False
+
+              def drop_comment(match):
+                  nonlocal comment
+                  if match[1]:
+                      return match[0]
+                  comment = not match[2]
+                  return ""
+
+              for line in re.split(r"\r\n?|\n", body or ""):
+                  if fence:
+                      if re.fullmatch(rf" {{0,3}}{fence}{fence[0]}*[ \t]*", line):
+                          fence = ""
+                  else:
+                      if comment:
+                          _, end, line = line.partition("-->")
+                          comment = not end
+                      # A comment inside a code span is text.
+                      line = re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--.*?(-->|$)", drop_comment, line)
+                      if opening := re.match(r" {0,3}(?:(`{3,})[^`]*$|(~{3,}))", line):
+                          fence = opening[1] or opening[2]
+                      elif re.match(r" {0,3}##?([ \t]|$)", line):
+                          inside = bool(re.fullmatch(r" {0,3}##[ \t]+breaking changes([ \t]+#+)?[ \t]*", line, re.I))
+                          continue
+                      elif re.fullmatch(FOOTER, line.strip(), re.I):
+                          continue
+                  if inside:
+                      out.append(line.rstrip())
+              return "\n".join(out).strip("\n")
+
+
+          def run(*command: str) -> str:
+              return subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout.decode(errors="replace")
+
+
+          def record(args: list[str]) -> None:
+              noted = {line.split()[1] for line in run("git", "notes", f"--ref={REF}", "list").splitlines()}
+              commits = [line.split(" ", 1) for line in run("git", "log", "--format=%H %s", *args).split("\n") if line]
+              commits = [(sha, subject) for sha, subject in commits if sha not in noted]
+              owner, name = os.environ["GH_REPO"].split("/")
+              notes = b""
+              for start in range(0, len(commits), 50):
+                  batch = commits[start : start + 50]
+                  prs = "... on Commit { associatedPullRequests(first: 10) { nodes { body mergeCommit { oid } } } }"
+                  objects = " ".join(f'c{sha}: object(oid: "{sha}") {{ {prs} }}' for sha, _ in batch)
+                  query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {objects} }} }}"
+                  found = json.loads(run("gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"query={query}"))
+                  for sha, subject in batch:
+                      nodes = found["data"]["repository"][f"c{sha}"]["associatedPullRequests"]["nodes"]
+                      if not nodes and re.search(r"\(#\d+\)$", subject):
+                          # GitHub may not have linked a new commit to its PR yet: a note would be final.
+                          print(f"{sha}: its PR is not there yet, no note")
+                          continue
+                      merged = (pr for pr in nodes if pr["mergeCommit"] and pr["mergeCommit"]["oid"] == sha)
+                      text = section(next(merged, {"body": ""})["body"]).encode()
+                      notes += b"N inline %s\ndata %d\n%s\n" % (sha.encode(), len(text), text)
+              if notes:
+                  author = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+                  parent = run("git", "for-each-ref", f"--format=from {REF}^0", REF)
+                  header = f"commit {REF}\ncommitter {author} now\ndata 0\n{parent}"
+                  subprocess.run(["git", "fast-import", "--quiet", "--date-format=now"], input=header.encode() + notes, check=True)
+
+
+          if __name__ == "__main__":
+              {"record": record}[sys.argv[1]](sys.argv[2:])
+          EOF
+
           # The paths of the project: `path`, the dependencies of `deps` and the output of `paths-command`, without the
           # token: the command comes from the repository, it does not need to write to it.
           [[ $DEPS =~ ^(|cargo|gradle|node|uv)$ ]] || { echo "::error::unknown deps $DEPS"; exit 1; }
@@ -674,6 +766,29 @@ jobs:
                 { echo "::error::moving-tag $MOVING_TAG matches the template $template"; exit 1; }
             done
           fi
+
+      # The breaking changes of the commits after the latest release, fixed now: a PR can be edited after the merge. The
+      # notes already there stay as they are, also the ones another run pushes at the same time.
+      - name: Breaking changes
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          source "$RUNNER_TEMP/release.sh"
+          commits=$(range "$(last_tag "$release_tag" HEAD)" HEAD)
+          for _ in {1..5}; do
+            git update-ref -d "$breaking_ref"
+            # The glob does not fail when there are no notes yet.
+            git_remote fetch --quiet origin "+$breaking_ref*:$breaking_ref*"
+            before=$(git rev-parse --quiet --verify "$breaking_ref" || true)
+            python3 -I "$RUNNER_TEMP/breaking.py" record "$commits"
+            after=$(git rev-parse --quiet --verify "$breaking_ref" || true)
+            if [ "$DRY_RUN" = true ] || [ "$after" = "$before" ] || git_remote push --quiet origin "$breaking_ref"; then
+              exit 0
+            fi
+            sleep $((RANDOM % 5 + 1))
+          done
+          echo "::error::could not push $breaking_ref"
+          exit 1
 
       # The commit to tag. Without `from`: the one of the run, unless the branch has moved past it (a re-run of an old
       # push) or, with `path`, no commit of its paths came after the latest tag of this environment. With `from`: the
@@ -803,10 +918,8 @@ jobs:
           SHA: ${{ steps.target.outputs.sha }}
         run: |
           source "$RUNNER_TEMP/release.sh"
-          # Tags and commits created by other runs after the checkout (which does not keep the credentials).
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            fetch --quiet --force --tags origin "$BRANCH"
+          # Tags, commits and notes created by other runs after the checkout.
+          git_remote fetch --quiet --force --tags origin "$BRANCH" "+$breaking_ref*:$breaking_ref*"
           if [ "$GITHUB_RELEASE" = prerelease ]; then
             prereleases "$TAG" true
           fi
