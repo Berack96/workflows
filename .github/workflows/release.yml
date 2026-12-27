@@ -197,13 +197,12 @@ jobs:
           [git]
           conventional_commits = true
           filter_unconventional = false
-          # The first parser that matches decides the group: breaking changes before the type. An empty `default_scope`,
-          # since `sort` by scope does not hold the titles without one.
+          # The first parser that matches decides the group. An empty `default_scope`, since `sort` by scope does not hold
+          # the titles without one.
           commit_parsers = [
-            { message = '^[a-z]+(\([^)]*\))?!:', group = "<!-- 0 -->⚠️ Breaking changes", default_scope = "" },
-            { message = '^feat(\(.*\))?:', group = "<!-- 1 -->⚙️ Features", default_scope = "" },
-            { message = '^fix(\(.*\))?:', group = "<!-- 2 -->🛠️ Fixes", default_scope = "" },
-            { message = '^perf(\(.*\))?:', group = "<!-- 3 -->⚡ Performance", default_scope = "" },
+            { message = '^feat(\(.*\))?!?:', group = "<!-- 1 -->⚙️ Features", default_scope = "" },
+            { message = '^fix(\(.*\))?!?:', group = "<!-- 2 -->🛠️ Fixes", default_scope = "" },
+            { message = '^perf(\(.*\))?!?:', group = "<!-- 3 -->⚡ Performance", default_scope = "" },
             # Titles that are not conventional end up in "Other" too.
             { message = ".*", group = "<!-- 4 -->Other", default_scope = "" },
           ]
@@ -360,7 +359,7 @@ jobs:
 
           # Release notes of the commits after release $1 up to $2, for tag $3, with $4 attached files.
           notes() {
-            local text path include=()
+            local text breaking path include=()
             for path in "${paths[@]}"; do
               if [ -d "$path" ]; then
                 include+=(--include-path "$path/**/*")
@@ -370,6 +369,10 @@ jobs:
             done
             text=$(git-cliff --config "$cliff_config" --github-repo "$GH_REPO" --tag-pattern "$(regex "$release_tag")" \
               "${include[@]}" "$(range "$1" "$2")" --tag "$3")
+            breaking=$(python3 -I "$RUNNER_TEMP/breaking.py" show "$(range "$1" "$2")" "${pathspec[@]}")
+            if [ -n "$breaking" ]; then
+              text=$'## ⚠️ Breaking changes\n\n'"$breaking"$'\n\n'"$text"
+            fi
             if [ "$4" -gt 0 ] && [ -n "$ASSETS_NOTES" ]; then
               text+=$'\n\n'"$ASSETS_NOTES"
             fi
@@ -653,7 +656,8 @@ jobs:
 
           cat > "$RUNNER_TEMP/breaking.py" << 'EOF'
           """The `## Breaking changes` sections of the PRs, one git note per commit in refs/notes/breaking.
-          `record <git log args>`: adds the notes of the commits without one, empty if their PR has no section."""
+          `record <git log args>`: adds the notes of the commits without one, empty if their PR has no section.
+          `show <git log args>`: the list of the breaking changes for the release notes, empty if there is none."""
 
           import json
           import os
@@ -731,8 +735,27 @@ jobs:
                   subprocess.run(["git", "fast-import", "--quiet", "--date-format=now"], input=header.encode() + notes, check=True)
 
 
+          def show(args: list[str]) -> None:
+              items = []
+              log = run("git", "log", "--reverse", f"--notes={REF}", "--format=%s%x00%N%x00", *args).split("\0")
+              for subject, note in zip(log[::2], log[1::2]):
+                  title = r"(?:[a-z]+(?:\(([^)]*)\))?(!)?: *)?(.*?)(?: \(#(\d+)\))?"
+                  scope, major, text, pr = re.fullmatch(title, subject.strip()).groups()
+                  note = note.strip("\n")
+                  if not note and not major:
+                      continue
+                  text = note or text[:1].upper() + text[1:]
+                  link = f"[#{pr}](https://github.com/{os.environ['GH_REPO']}/pull/{pr})" if pr else ""
+                  head = f"**{scope}** ({link})" if scope and link else f"**{scope}**" if scope else link
+                  # A list, a table or a code block starts on a line of its own.
+                  block = re.match(r"\s|[-*+] |\d+[.)] |[>#|<]|```|~~~", text)
+                  separator = "" if not head else ":\n\n" if block else ": "
+                  items.append((scope or "", re.sub(r"\n(?=[^\n])", "\n  ", f"- {head}{separator}{text}")))
+              print("\n".join(item for _, item in sorted(items, key=lambda item: item[0])))
+
+
           if __name__ == "__main__":
-              {"record": record}[sys.argv[1]](sys.argv[2:])
+              {"record": record, "show": show}[sys.argv[1]](sys.argv[2:])
           EOF
 
           # The paths of the project: `path`, the dependencies of `deps` and the output of `paths-command`, without the
