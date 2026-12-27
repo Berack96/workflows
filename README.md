@@ -212,6 +212,7 @@ Permissions: `contents: write`, `pull-requests: read`, `actions: read`.
 | `deps-root` | `.` | Directory of the workspace that `deps` reads, e.g. `native` |
 | `paths-command` | | Command (bash) whose output, one path per line, is added to `path`: for the dependencies `deps` cannot find |
 | `artifact` | | Artifacts whose files are attached to the GitHub release: a name, or a glob like `build-*` for the ones of a matrix; files with the same name overwrite each other, and with `from` the ones of the promoted release |
+| `assets-tag` | `false` | Put the tag in the names of the attached files ([details](#tag-in-the-file-names)) |
 | `assets-notes` | | Text added to the release notes when there are attached files |
 | `cliff-config` | | git-cliff config of the release notes, a path in the repository; empty for the bundled one |
 | `dry-run` | `false` | Only compute the tag, in the `tag` output, without creating tags and releases: for a build that needs its version |
@@ -294,6 +295,27 @@ pre-release, if it is still there: only the latest tag of an environment has one
 becomes the new one: `app-v2026.11-preview.003.zip` of `v2026.11-preview.003` is `app-v1.2.0.zip` in `v1.2.0`. A file
 that holds the version in its content is rebuilt by a job before the promotion, with a dry run for the version, and
 passed in `artifact`: it replaces the file with the same name of the pre-release, and the others stay.
+
+#### Tag in the file names
+
+With `assets-tag: true` every attached file has the tag of the run in its name, so that the downloads of two versions
+do not overwrite each other. The tag goes before the platform (`windows`, `linux`, `macos`, `x64`, `arm64`…), if the
+name has one, or else before the extension:
+
+| File | Tag | Attached as |
+| --- | --- | --- |
+| `CivGame-windows.zip` | `v2026.12-preview.030` | `CivGame-v2026.12-preview.030-windows.zip` |
+| `api.tar.gz` | `v1.2.0` | `api-v1.2.0.tar.gz` |
+| `app-v1.2.0.zip` | `v1.2.0` | `app-v1.2.0.zip` |
+| `app.zip` | `web@1.2.0` | `app-web-1.2.0.zip` |
+
+- A promotion replaces the promoted tag with the new one, and adds the new one to the names without it: the preview
+  does not need the option. When the preview has it, set it on the promotion too: a tag with special characters
+  (`web@…`, `web/…`) is recognized only this way.
+- In the names, the characters of the tag other than letters, digits, `.`, `_`, `+` and `-` become `-`.
+- Two files that would get the same name stop the run before it creates the tag.
+- Only the names change, not the contents: a `SHA256SUMS` or an updater manifest keeps the old names. A fixed link like
+  `releases/latest/download/app.zip` no longer works.
 
 ### Pruning preview tags
 
