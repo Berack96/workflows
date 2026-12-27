@@ -1,0 +1,6 @@
+- `pr-title.yml` fails a title with `!` when the description has no `## Breaking changes` section, or an empty one. Add the section; the caller needs the `edited` event for the check to run again.
+- `release.yml`: in `0.x`, `!` bumps `{Y}` instead of `{X}`. To reach `1.0.0`, run the release with the new input `major: true`.
+- `release.yml`: a `## Breaking changes` section already in the PRs merged after the latest release bumps at least `{Y}`, also for a `fix`.
+- `release.yml` pushes git notes to `refs/notes/breaking` of the calling repository. The permissions stay the same.
+
+Without `!` and without the section, tags and release notes do not change.
