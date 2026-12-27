@@ -52,13 +52,15 @@ the caller job only (`Test`): a draft stays pending until it is marked ready.
 ## `pr-title.yml`
 
 Checks the title of a PR, which becomes the subject of the squash commit and decides the next version in
-`release.yml`. Permissions: none.
+`release.yml`. With `!` in the title, the description must have a [`## Breaking changes`](#breaking-changes) section
+that is not empty. Permissions: none.
 
 | Input | Default | |
 | --- | --- | --- |
 | `pattern` | `^(feat\|fix\|perf\|refactor\|docs\|test\|build\|ci\|style\|revert\|chore)(\([^)]+\))?!?: .+` | Bash regex the title must match |
 
-A separate workflow from the tests, with the `edited` event: editing the title re-runs only this check.
+A separate workflow from the tests, with the `edited` event: editing the title or the description re-runs only this
+check.
 
 ## `test.yml`
 
@@ -242,6 +244,7 @@ Permissions: `contents: write`, `pull-requests: read`, `actions: read`.
 | `assets-tag` | `false` | Put the tag in the names of the attached files ([details](#tag-in-the-file-names)) |
 | `assets-notes` | | Text added to the release notes when there are attached files |
 | `cliff-config` | | git-cliff config of the release notes, a path in the repository; empty for the bundled one |
+| `major` | `false` | Bump `{X}` whatever the commits say: the way to [`1.0.0`](#breaking-changes) |
 | `dry-run` | `false` | Only compute the tag, in the `tag` output, without creating tags and releases: for a build that needs its version |
 | `expect-tag` | | Tag the run must create, the one of the dry run: it fails if another tag came in between |
 | `prune` | `false` | With `from`, delete the tags of `from` before the promoted one, once released ([details](#pruning-preview-tags)) |
@@ -260,7 +263,7 @@ deploy is a job before or after the release, with `needs` and its outputs.
 
 | Placeholder | Value |
 | --- | --- |
-| `{X}`, `{Y}`, `{Z}` | Next version after the latest release (`release-tag`), from the titles of the commits after it (of `path` only): `!` bumps X, `feat` Y, anything else Z; from `0.0.0` without releases |
+| `{X}`, `{Y}`, `{Z}` | Next version after the latest release (`release-tag`), from the commits after it (of `path` only): `!` in the title bumps X (Y in `0.x`), `feat` or a [breaking changes section](#breaking-changes) Y, anything else Z; from `0.0.0` without releases |
 | `{YYYY}`, `{YY}`, `{MM}` | Year, short year and month of the commit, in UTC |
 | `{N}`, `{NN}`, `{NNN}`… | Counter from 1 among the tags with the same other values, zero-padded to the number of `N` |
 
@@ -287,6 +290,35 @@ on a commit that already has its release takes the same version: a job creates `
 `fabric-26.3@1.5.0` and `neoforge-26.3@1.5.0`. A variant added later starts from the current version, not from
 `0.0.1`. With `path`, a variant whose files did not change gets no tag: one numbering, and a release only for the
 variants that changed.
+
+### Breaking changes
+
+A `## Breaking changes` section in the description of the PR says what breaks and what to do. The title says how much
+it weighs, and the strongest bump among the commits after the latest release wins:
+
+| Level | PR title | `## Breaking changes` | Bump from `1.0.0` | Bump in `0.x` |
+| --- | --- | --- | --- | --- |
+| Major | Any type with `!` (`feat!:`, `fix(api)!:`) | Required by [`pr-title.yml`](#pr-titleyml) | X | Y |
+| Minor | Any type without `!` | Present | Y, also for a `fix` | Y |
+| None | Any type without `!` | Absent or empty | Y for `feat`, Z for the others | Y for `feat`, Z for the others |
+
+The section ends at the next `#` or `##` heading. HTML comments, a line that only closes an issue (`Closes #12`) and
+the `🤖 Generated with` footer are not part of it. Any other text counts, "None" too: without breaking changes, leave
+the section out.
+
+No commit leads from `0.x` to `1.0.0`: `major: true` does, whatever the commits say. It has no effect on a commit that
+already has its tag. With a dry run before the release, pass it to both.
+
+Each run stores the section of the PRs merged after the latest release in a
+[git note](https://git-scm.com/docs/git-notes) on their commit, under `refs/notes/breaking`, empty when there is none.
+Version and release notes only read from there, so editing a PR after that changes nothing. A dry run stores nothing. A
+note already there is never overwritten; to correct one by hand, before the release:
+
+```bash
+git fetch origin refs/notes/breaking:refs/notes/breaking
+git notes --ref=breaking edit <commit>
+git push origin refs/notes/breaking
+```
 
 ### Projects and dependencies
 
@@ -374,10 +406,11 @@ A `git fetch --tags` does not update a tag that has moved: who follows it uses `
 
 ### Release notes
 
-The release notes list the titles of the commits since the latest release, of `path` only in a monorepo (git-cliff,
-conventional commits), each with the link to its PR and sorted by scope, the scope in bold: Breaking changes (any type
-with `!`), Features (`feat`), Fixes (`fix`), Performance (`perf`) and the others in a collapsed section. Then the link
-to the full changelog and the contributors, collapsed.
+The release notes start with the text of the [breaking changes](#breaking-changes), also with a `cliff-config`; a
+commit with `!` and no section shows its title there. Then they list the titles of the commits since the latest
+release, of `path` only in a monorepo (git-cliff, conventional commits), each with the link to its PR and sorted by
+scope, the scope in bold: Features (`feat`), Fixes (`fix`), Performance (`perf`) and the others in a collapsed section.
+Then the link to the full changelog and the contributors, collapsed.
 
 ## `deploy.yml`
 
@@ -593,6 +626,9 @@ on:
       tag:
         description: Preview tag to release (empty for the latest)
         required: false
+      major:
+        description: Bump the major version (the way to 1.0.0)
+        type: boolean
 
 permissions: {}
 
@@ -608,6 +644,7 @@ jobs:
       from: v{YYYY}.{MM}-preview.{NNN}
       from-tag: ${{ inputs.tag }}
       from-workflow: preview.yml
+      major: ${{ inputs.major }}
 ```
 
 ### Only a release, by hand, then a deploy
