@@ -358,7 +358,7 @@ jobs:
           # $2 gets it before the platform (`app-windows.zip`), or else before the extension.
           asset_name() {
             local name=$1 tag=$2 source=${3:-} other='[^A-Za-z0-9._+-]' ext="" rest="" separator
-            local exts='(\.[A-Za-z][A-Za-z0-9]*|\.7z)(\.(gz|bz2|xz|zst|sha256|sha512|md5|sig|asc|minisig|pem|blockmap|zsync))*$'
+            local exts='(\.[a-z][a-z0-9]*|\.7z)(\.(gz|bz2|xz|zst|sha256|sha512|md5|sig|asc|minisig|pem|blockmap|zsync))*$'
             local platforms='[-_](windows|win|linux|macos|mac|darwin|osx|android|ios|x86|x64|amd64|i[36]86|aarch64|arm|armv[67]l?|universal)[0-9]*([-_].*)?$'
             if [ "$ASSETS_TAG" = true ]; then
               # A file name cannot hold every character of a tag (`/`), and GitHub renames the special ones.
@@ -370,8 +370,8 @@ jobs:
             name=${name//"$source"/"$tag"}
             # Followed by a digit it is another tag: `v1.2.3` in `v1.2.30`.
             if [ "$ASSETS_TAG" = true ] && [[ "$name." != *"$tag"[!0-9]* ]]; then
-              if [[ $name =~ $exts ]]; then
-                ext=${BASH_REMATCH[0]}
+              if [[ ${name,,} =~ $exts ]]; then
+                ext=${name: -${#BASH_REMATCH[0]}}
                 name=${name%"$ext"}
               fi
               if [[ ${name,,} =~ $platforms ]]; then
