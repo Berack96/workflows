@@ -150,7 +150,7 @@ Permissions: `contents: write`, `pull-requests: write`.
    newest tag of its track: same major, same number of version parts, same suffix apart from its numbers
    (`1.27.3-alpine` → `1.28.0-alpine`, `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has
    one. The new tag is used when it has fewer advisories than the current one; otherwise the image is listed as not
-   fixable yet.
+   fixable yet. A [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
 5. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
    advisories (capped per cell to stay within GitHub's PR body limit).
 
@@ -180,6 +180,33 @@ lockfiles.
 
 The fixes go in a workflow without `pull_request`, like the [weekly example](#weekly-security-checks-with-the-fixes):
 on a PR the job would show up among the checks as skipped, and its base would be `<n>/merge`, not a branch.
+
+### Images excluded or pinned
+
+`.github/security-fix.yml` (or `.yaml`) in the calling repository, for the images that must not follow their whole
+major. Optional: without it every image is updated.
+
+```yaml
+images:
+  # Stays on 29.9.x: moves to 29.9.4-dind, never to 29.10.0-dind.
+  - image: docker
+    version: "29.9"
+    reason: 29.10 does not start on Sysbox
+    expired_at: 2027-06-30
+  # Never updated.
+  - image: ghcr.io/owner/app
+```
+
+| Key | |
+| --- | --- |
+| `image` | Required. Name as written in the Compose files, without tag and digest; the rule holds for all its tags, one rule per image |
+| `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates. A tag of another version is not updated |
+| `reason` | Why, shown in the PR |
+| `expired_at` | From this date (UTC) the rule is ignored, with a warning in the run |
+
+These images are still scanned and listed in the PR with their advisories and their rule, and `security.yml` still
+reports them: to hide an advisory use `.trivyignore.yaml`. A malformed file (invalid YAML, unknown keys, wrong values)
+fails the job before any update; a rule that matches no image is a warning.
 
 ## `release.yml`
 

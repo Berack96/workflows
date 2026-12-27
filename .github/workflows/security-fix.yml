@@ -76,6 +76,47 @@ jobs:
               echo "skip=true" >> "$GITHUB_OUTPUT"
             fi
           fi
+      # The rules of the caller on the updates of the images, one `name version note` line (tabs) per rule still valid,
+      # with version `-` for an image never updated.
+      - if: steps.pr.outputs.skip != 'true'
+        run: |
+          touch "$RUNNER_TEMP/rules.tsv"
+          config=""
+          for f in .github/security-fix.yml .github/security-fix.yaml; do
+            [ -f "$f" ] && { config=$f; break; }
+          done
+          [ -n "$config" ] || exit 0
+          if ! json=$(yq -o=json "$config" 2>&1); then
+            echo "::error file=$config::$config is not valid YAML: ${json//$'\n'/ }"
+            exit 1
+          fi
+          if ! error=$(jq -rs '
+            def check(ok; message): if ok then . else "\(message)\n" | halt_error(1) end;
+            def date: try (strptime("%Y-%m-%d") | mktime | todate[:10]) catch null;
+            check(length == 1 and (.[0] | type == "object" and keys == ["images"] and (.images | type == "array"));
+              "expected only a list `images`") |
+            .[0].images | to_entries | map("images[\(.key)]" as $at | .value |
+              check(type == "object"; "\($at): expected a mapping") |
+              (keys - ["image", "version", "reason", "expired_at"]) as $unknown |
+              check($unknown == []; "\($at): unknown keys \($unknown | tojson)") |
+              check(.image | type == "string" and test("\\A([^\\s/@]+/)*[^\\s/:@]+\\z");
+                "\($at): `image` must be a name without tag and digest") |
+              check((has("version") | not) or (.version | type == "string" and test("\\A[0-9]+(\\.[0-9]+)*\\z"));
+                "\($at): `version` must be a quoted version, like \"29.9\"") |
+              check((has("reason") | not) or (.reason | type == "string"); "\($at): `reason` must be a string") |
+              check((has("expired_at") | not) or (.expired_at | type == "string" and date == .);
+                "\($at): `expired_at` must be a date, like 2027-01-31")) |
+            check((map(.image) | unique | length) == length; "an image has more than one rule") |
+            .[] | if .expired_at and .expired_at <= (now | todate[:10]) then
+              "::warning::the rule on \(.image) expired on \(.expired_at): not applied\n" | stderr | empty
+            else
+              [.image, .version // "-", (if .expired_at then " until \(.expired_at)" else "" end) +
+                (if .reason then ": \(.reason | gsub("\\s+"; " ") | gsub("\\|"; "\\|"))" else "" end)] | join("\t")
+            end' <<< "$json" 2>&1 > "$RUNNER_TEMP/rules.tsv"); then
+            echo "::error file=$config::$config: $error"
+            exit 1
+          fi
+          [ -z "$error" ] || echo "$error"
       # mise pinned to the caller's input. Without the tools of the repository unless asked: the built-in updates bring
       # their own.
       - id: mise
@@ -155,8 +196,8 @@ jobs:
           VULNERABLE: ${{ runner.temp }}/vulnerable.txt
         run: bash -eo pipefail -c "$RUN"
       # Each vulnerable image of the Compose files moves to the newest tag of its track (same major, same number of
-      # version parts, same suffix but its numbers) if that tag has fewer advisories. One `image advisories [new rem]`
-      # line per vulnerable image, without `new` if not fixable yet.
+      # version parts, same suffix but its numbers) if that tag has fewer advisories, within the rules of the caller. One
+      # `image advisories [new rem]` line per vulnerable image, without `new` if not updated.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: |
           ignore=()
@@ -174,13 +215,20 @@ jobs:
           touch "$RUNNER_TEMP/images.txt"
           [ "${#files[@]}" -gt 0 ] || exit 0
           yq -N '(.services // {})[] | .image // ""' "${files[@]}" > "$RUNNER_TEMP/images.list"
+          declare -A versions used
+          while IFS=$'\t' read -r name version _; do
+            versions[$name]=$version
+          done < "$RUNNER_TEMP/rules.tsv"
           while read -r image; do
+            ref=${image%@*}
+            name=$(sed -E 's/:[^:/]*$//' <<< "$ref")
+            used[$name]=1
+            version=${versions[$name]:-}
             ids=$(scan "$image") || { echo "::warning::$image: the scan failed"; continue; }
             [ -n "$ids" ] || continue
-            ref=${image%@*}
             new=""
-            if [[ ${ref##*/} == *:* ]]; then
-              tag=$(crane ls "${ref%:*}" | awk -v t="${ref##*:}" '
+            if [[ ${ref##*/} == *:* && $version != - ]]; then
+              tag=$(crane ls "${ref%:*}" | awk -v t="${ref##*:}" -v version="$version" '
                 function key(s, m, v) {
                   if (!match(s, /^v?[0-9]+/)) return ""
                   m = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
@@ -188,8 +236,13 @@ jobs:
                   gsub(/[0-9]+/, "N", s)
                   return m " " gsub(/\./, "", v) " " s
                 }
-                BEGIN { k = key(t) }
-                k != "" && key($0) == k' | sort -V | tail -n 1) || tag=""
+                # `29.9` allows `29.9` and `29.9.4-dind`, not `29.90`.
+                function allowed(s) {
+                  sub(/^v/, "", s)
+                  return version == "" || index(s, version) == 1 && substr(s, length(version) + 1) !~ /^[0-9]/
+                }
+                BEGIN { k = allowed(t) ? key(t) : "" }
+                k != "" && key($0) == k && allowed($0)' | sort -V | tail -n 1) || tag=""
               if [ -n "$tag" ] && [ "$tag" != "${ref##*:}" ]; then
                 new="${ref%:*}:$tag"
                 if [[ $image == *@* ]]; then
@@ -214,6 +267,9 @@ jobs:
             fi
             echo "$image $ids $new $remaining" | tee -a "$RUNNER_TEMP/images.txt"
           done < <(grep -v -e '^$' -e '\$' "$RUNNER_TEMP/images.list" | sort -u)
+          for name in "${!versions[@]}"; do
+            [ -n "${used[$name]:-}" ] || echo "::warning::the rule on $name matches no image of the Compose files"
+          done
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: bash -eo pipefail "$RUNNER_TEMP/scan.sh" "$RUNNER_TEMP/remaining.txt"
       # A single commit on top of the branch of the run, pushed only if its content changed: a week without news does
@@ -275,6 +331,14 @@ jobs:
           fi
           if [ -s "$RUNNER_TEMP/images.txt" ]; then
             body+=$'\n\n## Vulnerable images\n\n| Image | Advisories | Fixed |\n| --- | --- | --- |\n'
+            declare -A rules
+            while IFS=$'\t' read -r name version note; do
+              if [ "$version" = - ]; then
+                rules[$name]="📌 excluded$note"
+              else
+                rules[$name]="📌 pinned to \`$version\`$note"
+              fi
+            done < "$RUNNER_TEMP/rules.tsv"
             body+=$(while read -r image ids new remaining; do
               links=$(advisory_cell "$ids")
               fixed="❌ not fixable yet"
@@ -285,6 +349,9 @@ jobs:
                   fixed="✅ \`$new\`"
                 fi
               fi
+              name=$(sed -E 's/@.*//; s/:[^:/]*$//' <<< "$image")
+              [[ ${rules[$name]:-} != "📌 excluded"* ]] || fixed="❌ not updated"
+              fixed+="${rules[$name]:+<br>${rules[$name]}}"
               echo "| \`$image\` | $links | $fixed |"
             done < "$RUNNER_TEMP/images.txt")
           fi
