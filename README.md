@@ -151,9 +151,11 @@ Permissions: `contents: write`, `pull-requests: write`.
 4. Each image of the Compose files (and of the `FROM` of the Dockerfiles, with `base-images`) with high or critical CVEs
    (with a fix, not in the Trivy ignore file) moves to the newest tag of its track: same major, same number of version
    parts, same suffix apart from its numbers (`1.27.3-alpine` → `1.28.0-alpine`, `4.0.1-ls9` → `4.1.0-ls12`). The digest
-   is updated too, if the reference has one. The new tag is used when it has fewer advisories than the current one;
-   otherwise the image is listed as not fixable yet, like one whose tag does not start with a number (`bookworm-slim`).
-   A [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
+   is updated too, if the reference has one. The new tag is used when it has fewer advisories than the current one.
+   Otherwise a reference with a digest moves to the current digest of its own tag, published again in the meantime, under
+   the same condition; if that does not help either, the image is listed as not fixable yet. A tag that does not start
+   with a number (`bookworm-slim`) has no track: only its digest is updated. A
+   [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
 5. Every image of the same files without a digest gets the one of its tag, vulnerable or not: `node:22-alpine` →
    `node:22-alpine@sha256:…`, `nginx` → `nginx:latest@sha256:…`. The digest is the one of the index, for all the
    platforms. Left out: the images of the services with `build`, the references with a variable and the excluded images.
@@ -217,7 +219,7 @@ images:
 | Key | |
 | --- | --- |
 | `image` | Required. Name as written in the Compose files and Dockerfiles, without tag and digest; the rule holds for all its tags, one rule per image |
-| `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates and gets no digest. A tag of another version is not updated |
+| `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates and gets no digest. A tag of another version is not updated, nor is a digest it already has |
 | `reason` | Why, shown in the PR |
 | `expired_at` | From this date (UTC) the rule is ignored, with a warning in the run |
 
