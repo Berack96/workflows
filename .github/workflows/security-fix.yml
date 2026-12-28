@@ -210,10 +210,10 @@ jobs:
           VULNERABLE: ${{ runner.temp }}/vulnerable.txt
         run: bash -eo pipefail -c "$RUN"
       # Each vulnerable image of the Compose files and of the Dockerfiles moves to the newest tag of its track (same
-      # major, same number of version parts, same suffix but its numbers) if that tag has fewer advisories, within the
-      # rules of the caller. One `image advisories [new rem [files]]` line per vulnerable image, without `new` if not
-      # updated, with the files that still have the old reference. Then every image without a digest gets the one of its
-      # tag, vulnerable or not: one `image new` line per image.
+      # major, same number of version parts, same suffix but its numbers), or else to the current digest of its own tag,
+      # if that has fewer advisories, within the rules of the caller. One `image advisories [new rem [files]]` line per
+      # vulnerable image, without `new` if not updated, with the files that still have the old reference. Then every
+      # image without a digest gets the one of its tag, vulnerable or not: one `image new` line per image.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         env:
           BASE_IMAGES: ${{ inputs.base-images }}
@@ -286,9 +286,15 @@ jobs:
             version=${versions[$name]:-}
             ids=$(scan "$image") || { echo "::warning::$image: the scan failed"; continue; }
             [ -n "$ids" ] || continue
+            old_count=$(tr ',' '\n' <<< "$ids" | wc -l)
             new=""
-            if [[ ${ref##*/} == *:* && $version != - && -z ${built[$image]:-} ]]; then
-              tag=$(crane ls "${ref%:*}" | awk -v t="${ref##*:}" -v version="$version" '
+            remaining=""
+            old_files=""
+            current=${ref##*:}
+            # `29.9` allows `29.9` and `29.9.4-dind`, not `29.90`.
+            if [[ ${ref##*/} == *:* && $version != - && -z ${built[$image]:-} &&
+              (-z $version || ${current#v} == "$version" || ${current#v} == "$version"[!0-9]*) ]]; then
+              newest=$(crane ls "${ref%:*}" | awk -v t="$current" -v version="$version" '
                 function key(s, m, v) {
                   if (!match(s, /^v?[0-9]+/)) return ""
                   m = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
@@ -296,35 +302,37 @@ jobs:
                   gsub(/[0-9]+/, "N", s)
                   return m " " gsub(/\./, "", v) " " s
                 }
-                # `29.9` allows `29.9` and `29.9.4-dind`, not `29.90`.
                 function allowed(s) {
                   sub(/^v/, "", s)
                   return version == "" || index(s, version) == 1 && substr(s, length(version) + 1) !~ /^[0-9]/
                 }
-                BEGIN { k = allowed(t) ? key(t) : "" }
-                k != "" && key($0) == k && allowed($0)' | sort -V | tail -n 1) || tag=""
-              if [ -n "$tag" ] && [ "$tag" != "${ref##*:}" ]; then
-                new="${ref%:*}:$tag"
+                BEGIN { k = key(t) }
+                k != "" && key($0) == k && allowed($0)
+                # Never an older tag, if the registry no longer has the current one.
+                END { if (k != "") print t }' | sort -V | tail -n 1) || newest=""
+              tags=("$newest")
+              [ "$newest" != "$current" ] || tags=()
+              # The current tag may have been published again, with another digest.
+              [[ $image != *@* ]] || tags+=("$current")
+              for tag in "${tags[@]}"; do
+                [ -n "$tag" ] || continue
+                candidate="${ref%:*}:$tag"
                 # The digest first: what is scanned is what is written.
-                new+="@$(crane digest "$new")" || new=""
-              fi
-            fi
-            old_count=$(tr ',' '\n' <<< "$ids" | wc -l)
-            remaining=""
-            old_files=""
-            # Used if the newer tag reduces the number of advisories and its reference was replaced.
-            if [ -n "$new" ] && new_ids=$(scan "$new"); then
-              new_count=$([ -n "$new_ids" ] && tr ',' '\n' <<< "$new_ids" | wc -l || echo 0)
-              if (( new_count < old_count )) && replace "$image" "$new"; then
-                remaining=$new_count
-                # Also in the Dockerfiles left out without `base-images`, in an `ARG` or in a `COPY --from`.
-                old_files=$(OLD=$image perl -ne 'print "$ARGV\n" if !/^\s*#/ &&
-                  /(?<![\w.\/-])\Q$ENV{OLD}\E(?![\w.@-])/' "${all[@]}" | sort -u | paste -sd,)
-              else
-                new=""
-              fi
-            else
-              new=""
+                digest=$(crane digest "$candidate") || continue
+                candidate+="@$digest"
+                [ "$candidate" != "$image" ] || continue
+                new_ids=$(scan "$candidate") || continue
+                new_count=$([ -n "$new_ids" ] && tr ',' '\n' <<< "$new_ids" | wc -l || echo 0)
+                # Used if it reduces the number of advisories and the reference was replaced.
+                if (( new_count < old_count )) && replace "$image" "$candidate"; then
+                  new=$candidate
+                  remaining=$new_count
+                  # Also in the Dockerfiles left out without `base-images`, in an `ARG` or in a `COPY --from`.
+                  old_files=$(OLD=$image perl -ne 'print "$ARGV\n" if !/^\s*#/ &&
+                    /(?<![\w.\/-])\Q$ENV{OLD}\E(?![\w.@-])/' "${all[@]}" | sort -u | paste -sd,)
+                  break
+                fi
+              done
             fi
             echo "$image $ids $new $remaining $old_files" | tee -a "$RUNNER_TEMP/images.txt"
           done < <(grep -v -e '^$' -e '\$' "$RUNNER_TEMP/images.list" | sort -u)
@@ -419,11 +427,9 @@ jobs:
               links=$(advisory_cell "$ids")
               fixed="❌ not fixable yet"
               if [ -n "$new" ]; then
-                if [ "${remaining:-0}" -gt 0 ]; then
-                  fixed="✅ \`$new\` ($remaining remaining)"
-                else
-                  fixed="✅ \`$new\`"
-                fi
+                fixed="✅ \`$new\`"
+                [ "${new%@*}" != "${image%@*}" ] || fixed+=" (same tag, new digest)"
+                [ "${remaining:-0}" -eq 0 ] || fixed+=" ($remaining remaining)"
                 [ -z "$old_files" ] || fixed="❌ old reference still in \`${old_files//,/\`, \`}\`, elsewhere ${fixed#✅ }"
               fi
               name=$(sed -E 's/@.*//; s/:[^:/]*$//' <<< "$image")
