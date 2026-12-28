@@ -1,8 +1,8 @@
 # After failed security checks (`needs` on `security.yml`): a draft PR with a single commit on top of the branch of the
 # run. The commit updates the vulnerable packages found by OSV-Scanner in the lockfiles it can update and the vulnerable
-# images of the Compose files, then runs `update-command`; it is empty if nothing changed, and the PR only reports the
-# failure. Always the same branch: the draft PR is updated, never a second one. A PR already marked ready for review is
-# left alone: a push with the token of the workflow would not re-run its CI.
+# images of the Compose files and, if asked, of the Dockerfiles, then runs `update-command`; it is empty if nothing
+# changed, and the PR only reports the failure. Always the same branch: the draft PR is updated, never a second one. A
+# PR already marked ready for review is left alone: a push with the token of the workflow would not re-run its CI.
 name: Security fix
 
 on:
@@ -16,6 +16,10 @@ on:
         description: Command (bash) run after the built-in updates, for the other ecosystems; `$VULNERABLE` is a file with a `lockfile name version ids` line per vulnerable package
         type: string
         default: ""
+      base-images:
+        description: Update the images of the `FROM` of the Dockerfiles too, like `base-images` of `security.yml`
+        type: boolean
+        default: false
       mise:
         description: Install the tools of the repository's mise config, for `update-command`
         type: boolean
@@ -204,10 +208,13 @@ jobs:
           RUN: ${{ inputs.update-command }}
           VULNERABLE: ${{ runner.temp }}/vulnerable.txt
         run: bash -eo pipefail -c "$RUN"
-      # Each vulnerable image of the Compose files moves to the newest tag of its track (same major, same number of
-      # version parts, same suffix but its numbers) if that tag has fewer advisories, within the rules of the caller. One
-      # `image advisories [new rem]` line per vulnerable image, without `new` if not updated.
+      # Each vulnerable image of the Compose files and of the Dockerfiles moves to the newest tag of its track (same
+      # major, same number of version parts, same suffix but its numbers) if that tag has fewer advisories, within the
+      # rules of the caller. One `image advisories [new rem [files]]` line per vulnerable image, without `new` if not
+      # updated, with the files that still have the old reference.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
+        env:
+          BASE_IMAGES: ${{ inputs.base-images }}
         run: |
           ignore=()
           for f in .trivyignore.yaml .trivyignore.yml; do
@@ -220,10 +227,28 @@ jobs:
               jq -r '[.Results[]?.Vulnerabilities[]?.VulnerabilityID] | unique | join(",")'
           }
           crane() { docker run --rm --quiet "$CRANE" "$@" < /dev/null; }
-          mapfile -t files < <(git ls-files | grep -E '(^|/)(docker-)?compose\.ya?ml$' || true)
+          compose='(^|/)(docker-)?compose\.ya?ml$'
+          dockerfile='(^|/)(Dockerfile|[^/]*\.Dockerfile|Dockerfile\.[^/]*)$'
+          # The images of file $1; of a Dockerfile, the ones of `FROM` without `scratch` and its own stages.
+          images() {
+            if [[ $1 =~ $compose ]]; then
+              yq -N '(.services // {})[] | .image // ""' "$1"
+            else
+              awk 'toupper($1) == "FROM" {
+                i = 2; while ($i ~ /^--/) i++
+                if ($i != "scratch" && !(tolower($i) in stages)) print $i
+                if (toupper($(i + 1)) == "AS") stages[tolower($(i + 2))] = 1
+              }' "$1"
+            fi
+          }
+          mapfile -t all < <(git -c core.quotePath=false ls-files | grep -E "$compose|$dockerfile" || true)
+          files=()
+          for f in "${all[@]}"; do
+            if [[ $BASE_IMAGES = true || $f =~ $compose ]]; then files+=("$f"); fi
+          done
           touch "$RUNNER_TEMP/images.txt"
           [ "${#files[@]}" -gt 0 ] || exit 0
-          yq -N '(.services // {})[] | .image // ""' "${files[@]}" > "$RUNNER_TEMP/images.list"
+          for f in "${files[@]}"; do images "$f"; done > "$RUNNER_TEMP/images.list"
           declare -A versions used
           while IFS=$'\t' read -r name version _; do
             versions[$name]=$version
@@ -263,23 +288,27 @@ jobs:
             fi
             old_count=$(tr ',' '\n' <<< "$ids" | wc -l)
             remaining=""
+            old_files=""
             # Used if the newer tag reduces the number of advisories and its reference was replaced.
             if [ -n "$new" ] && new_ids=$(scan "$new"); then
               new_count=$([ -n "$new_ids" ] && tr ',' '\n' <<< "$new_ids" | wc -l || echo 0)
               if (( new_count < old_count )) &&
-                OLD=$image NEW=$new perl -pi -e '$n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/;
-                  END { exit !$n }' "${files[@]}"; then
+                OLD=$image NEW=$new perl -pi -e '$n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/ ||
+                  s/^(\s*(?i:FROM)\s+(?:--\S+\s+)*)\Q$ENV{OLD}\E(?=\s|$)/$1$ENV{NEW}/; END { exit !$n }' "${files[@]}"; then
                 remaining=$new_count
+                # Also in the Dockerfiles left out without `base-images`, in an `ARG` or in a `COPY --from`.
+                old_files=$(OLD=$image perl -ne 'print "$ARGV\n" if !/^\s*#/ &&
+                  /(?<![\w.\/-])\Q$ENV{OLD}\E(?![\w.@-])/' "${all[@]}" | sort -u | paste -sd,)
               else
                 new=""
               fi
             else
               new=""
             fi
-            echo "$image $ids $new $remaining" | tee -a "$RUNNER_TEMP/images.txt"
+            echo "$image $ids $new $remaining $old_files" | tee -a "$RUNNER_TEMP/images.txt"
           done < <(grep -v -e '^$' -e '\$' "$RUNNER_TEMP/images.list" | sort -u)
           for name in "${!versions[@]}"; do
-            [ -n "${used[$name]:-}" ] || echo "::warning::the rule on $name matches no image of the Compose files"
+            [ -n "${used[$name]:-}" ] || echo "::warning::the rule on $name matches no image of the scanned files"
           done
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: bash -eo pipefail "$RUNNER_TEMP/scan.sh" "$RUNNER_TEMP/remaining.txt"
@@ -350,7 +379,7 @@ jobs:
                 rules[$name]="📌 pinned to \`$version\`$note"
               fi
             done < "$RUNNER_TEMP/rules.tsv"
-            body+=$(while read -r image ids new remaining; do
+            body+=$(while read -r image ids new remaining old_files; do
               links=$(advisory_cell "$ids")
               fixed="❌ not fixable yet"
               if [ -n "$new" ]; then
@@ -359,6 +388,7 @@ jobs:
                 else
                   fixed="✅ \`$new\`"
                 fi
+                [ -z "$old_files" ] || fixed="❌ old reference still in \`${old_files//,/\`, \`}\`, elsewhere ${fixed#✅ }"
               fi
               name=$(sed -E 's/@.*//; s/:[^:/]*$//' <<< "$image")
               [[ ${rules[$name]:-} != "📌 excluded"* ]] || fixed="❌ not updated"
