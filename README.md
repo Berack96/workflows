@@ -154,7 +154,11 @@ Permissions: `contents: write`, `pull-requests: write`.
    is updated too, if the reference has one. The new tag is used when it has fewer advisories than the current one;
    otherwise the image is listed as not fixable yet, like one whose tag does not start with a number (`bookworm-slim`).
    A [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
-5. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
+5. Every image of the same files without a digest gets the one of its tag, vulnerable or not: `node:22-alpine` →
+   `node:22-alpine@sha256:…`, `nginx` → `nginx:latest@sha256:…`. The digest is the one of the index, for all the
+   platforms. Left out: the images of the services with `build`, the references with a variable and the excluded images.
+   An image missing from the registry is a warning.
+6. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
    advisories (capped per cell to stay within GitHub's PR body limit). An image is not fixed while a Compose file or a
    Dockerfile still has its old reference, also without `base-images`.
 
@@ -175,6 +179,10 @@ Permissions: `contents: write`, `pull-requests: write`.
 | `mise-version` | `2026.11.3` | Mise version to install and validate before running updates |
 | `mention` | | Who to notify (e.g. `@user`): at the top of the PR body, and in a comment when a run finds advisories not in the PR yet |
 | `open-empty-pr` | `true` | Open or update a PR with an empty commit even when nothing can be updated automatically (`false` skips empty PRs, useful with `fail-on-images: false`) |
+
+A digest fixes no vulnerability, and the PR lists the added ones apart. An image with a digest, `latest` included, no
+longer follows its tag: a pull or a build gets the same image until the reference changes. The digests are added only
+when this workflow runs, after failed checks: in a repository without vulnerabilities the images stay as they are.
 
 If nothing changed (a committed secret, a vulnerability without a fix) the commit is empty and the PR reports the
 failure, with the link to the run (unless `open-empty-pr: false`, in which case no empty PR is opened). The branch is
@@ -208,7 +216,7 @@ images:
 | Key | |
 | --- | --- |
 | `image` | Required. Name as written in the Compose files and Dockerfiles, without tag and digest; the rule holds for all its tags, one rule per image |
-| `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates. A tag of another version is not updated |
+| `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates and gets no digest. A tag of another version is not updated |
 | `reason` | Why, shown in the PR |
 | `expired_at` | From this date (UTC) the rule is ignored, with a warning in the run |
 

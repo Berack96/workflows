@@ -1,8 +1,9 @@
 # After failed security checks (`needs` on `security.yml`): a draft PR with a single commit on top of the branch of the
 # run. The commit updates the vulnerable packages found by OSV-Scanner in the lockfiles it can update and the vulnerable
-# images of the Compose files and, if asked, of the Dockerfiles, then runs `update-command`; it is empty if nothing
-# changed, and the PR only reports the failure. Always the same branch: the draft PR is updated, never a second one. A
-# PR already marked ready for review is left alone: a push with the token of the workflow would not re-run its CI.
+# images of the Compose files and, if asked, of the Dockerfiles, runs `update-command` and adds the digest to the images
+# without one; it is empty if nothing changed, and the PR only reports the failure. Always the same branch: the draft PR
+# is updated, never a second one. A PR already marked ready for review is left alone: a push with the token of the
+# workflow would not re-run its CI.
 name: Security fix
 
 on:
@@ -211,7 +212,8 @@ jobs:
       # Each vulnerable image of the Compose files and of the Dockerfiles moves to the newest tag of its track (same
       # major, same number of version parts, same suffix but its numbers) if that tag has fewer advisories, within the
       # rules of the caller. One `image advisories [new rem [files]]` line per vulnerable image, without `new` if not
-      # updated, with the files that still have the old reference.
+      # updated, with the files that still have the old reference. Then every image without a digest gets the one of its
+      # tag, vulnerable or not: one `image new` line per image.
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         env:
           BASE_IMAGES: ${{ inputs.base-images }}
@@ -246,7 +248,20 @@ jobs:
           for f in "${all[@]}"; do
             if [[ $BASE_IMAGES = true || $f =~ $compose ]]; then files+=("$f"); fi
           done
-          touch "$RUNNER_TEMP/images.txt"
+          # Replaces reference $1 with $2 in the files; a stage may have the name of an image without tag.
+          replace() {
+            OLD=$1 NEW=$2 perl -pi -e '
+              if (/^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i) {
+                my ($ref, $stage) = ($1, $2);
+                $n += s/^(\s*FROM\s+(?:--\S+\s+)*)\S+/$1$ENV{NEW}/i if $ref eq $ENV{OLD} && !$stages{lc $ref};
+                $stages{lc $stage} = 1 if defined $stage;
+              } else {
+                $n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/;
+              }
+              %stages = () if eof;
+              END { exit !$n }' "${files[@]}"
+          }
+          touch "$RUNNER_TEMP/images.txt" "$RUNNER_TEMP/digests.txt"
           [ "${#files[@]}" -gt 0 ] || exit 0
           for f in "${files[@]}"; do images "$f"; done > "$RUNNER_TEMP/images.list"
           declare -A versions used
@@ -292,9 +307,7 @@ jobs:
             # Used if the newer tag reduces the number of advisories and its reference was replaced.
             if [ -n "$new" ] && new_ids=$(scan "$new"); then
               new_count=$([ -n "$new_ids" ] && tr ',' '\n' <<< "$new_ids" | wc -l || echo 0)
-              if (( new_count < old_count )) &&
-                OLD=$image NEW=$new perl -pi -e '$n += s/^(\s*image:\s*["\x27]?)\Q$ENV{OLD}\E(?=["\x27]?\s*(#.*)?$)/$1$ENV{NEW}/ ||
-                  s/^(\s*(?i:FROM)\s+(?:--\S+\s+)*)\Q$ENV{OLD}\E(?=\s|$)/$1$ENV{NEW}/; END { exit !$n }' "${files[@]}"; then
+              if (( new_count < old_count )) && replace "$image" "$new"; then
                 remaining=$new_count
                 # Also in the Dockerfiles left out without `base-images`, in an `ARG` or in a `COPY --from`.
                 old_files=$(OLD=$image perl -ne 'print "$ARGV\n" if !/^\s*#/ &&
@@ -310,6 +323,26 @@ jobs:
           for name in "${!versions[@]}"; do
             [ -n "${used[$name]:-}" ] || echo "::warning::the rule on $name matches no image of the scanned files"
           done
+          # The images built by a service are not in a registry.
+          declare -A built
+          for f in "${files[@]}"; do
+            if [[ $f =~ $compose ]]; then yq -N '(.services // {})[] | select(.build) | .image // ""' "$f"; fi
+          done > "$RUNNER_TEMP/built.list"
+          while read -r image; do
+            built[${image:-_}]=1
+          done < "$RUNNER_TEMP/built.list"
+          for f in "${files[@]}"; do images "$f"; done > "$RUNNER_TEMP/images.list"
+          while read -r image; do
+            name=$(sed -E 's/:[^:/]*$//' <<< "$image")
+            [[ -z ${built[$image]:-} && ${versions[${name:-_}]:-} != - ]] || continue
+            new=$image
+            [[ ${image##*/} == *:* ]] || new+=:latest
+            # The digest of the index, for all the platforms.
+            digest=$(crane digest "$new") || { echo "::warning::$image: no digest from the registry"; continue; }
+            new+="@$digest"
+            replace "$image" "$new" || { echo "::warning::$image: digest not added, reference not found"; continue; }
+            echo "$image $new" | tee -a "$RUNNER_TEMP/digests.txt"
+          done < <(grep -v -e '^$' -e '\$' -e @ "$RUNNER_TEMP/images.list" | sort -u)
       - if: steps.pr.outputs.skip != 'true' && steps.mise-check.outputs.skip != 'true'
         run: bash -eo pipefail "$RUNNER_TEMP/scan.sh" "$RUNNER_TEMP/remaining.txt"
       # A single commit on top of the branch of the run, pushed only if its content changed: a week without news does
@@ -339,6 +372,9 @@ jobs:
               awk 'NF >= 3 { sub(/@.*/, "", $1); sub(/:[^:\/]*$/, "", $1); print $1 }' "$RUNNER_TEMP/images.txt"
             } | sort -u | paste -sd, | sed 's/,/, /g' || true)
             title="fix(deps): update ${names:-vulnerable dependencies}"
+            if [ -z "$names" ] && [ -s "$RUNNER_TEMP/digests.txt" ]; then
+              title="chore(deps): add the digest to the images"
+            fi
           fi
           advisory_cell() {
             local ids count shown=30 content
@@ -395,6 +431,10 @@ jobs:
               fixed+="${rules[$name]:+<br>${rules[$name]}}"
               echo "| \`$image\` | $links | $fixed |"
             done < "$RUNNER_TEMP/images.txt")
+          fi
+          if [ -s "$RUNNER_TEMP/digests.txt" ]; then
+            body+=$'\n\n## Digests added\n\nThis fixes no vulnerability: an image with a digest stays the same until its reference changes.\n\n| Image | With the digest |\n| --- | --- |\n'
+            body+=$(while read -r image new; do echo "| \`$image\` | \`$new\` |"; done < "$RUNNER_TEMP/digests.txt")
           fi
           if git diff --cached --quiet; then
             body+=$'\n\nNothing to update automatically: the commit is empty, the fixes go on the branch of this PR.'
