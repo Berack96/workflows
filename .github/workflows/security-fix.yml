@@ -241,7 +241,7 @@ jobs:
               }' "$1"
             fi
           }
-          mapfile -t all < <(git ls-files | grep -E "$compose|$dockerfile" || true)
+          mapfile -t all < <(git -c core.quotePath=false ls-files | grep -E "$compose|$dockerfile" || true)
           files=()
           for f in "${all[@]}"; do
             if [[ $BASE_IMAGES = true || $f =~ $compose ]]; then files+=("$f"); fi
