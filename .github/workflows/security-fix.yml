@@ -251,7 +251,8 @@ jobs:
           # Replaces reference $1 with $2 in the files; a stage may have the name of an image without tag.
           replace() {
             OLD=$1 NEW=$2 perl -pi -e '
-              if (/^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i) {
+              # Up to the end of the line: `from redis import Redis` in a heredoc is not a `FROM`.
+              if (/^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$/i) {
                 my ($ref, $stage) = ($1, $2);
                 $n += s/^(\s*FROM\s+(?:--\S+\s+)*)\S+/$1$ENV{NEW}/i if $ref eq $ENV{OLD} && !$stages{lc $ref};
                 $stages{lc $stage} = 1 if defined $stage;
@@ -264,6 +265,14 @@ jobs:
           touch "$RUNNER_TEMP/images.txt" "$RUNNER_TEMP/digests.txt"
           [ "${#files[@]}" -gt 0 ] || exit 0
           for f in "${files[@]}"; do images "$f"; done > "$RUNNER_TEMP/images.list"
+          # The images built by a service are not in a registry.
+          declare -A built
+          for f in "${files[@]}"; do
+            if [[ $f =~ $compose ]]; then yq -N '(.services // {})[] | select(.build) | .image // ""' "$f"; fi
+          done > "$RUNNER_TEMP/built.list"
+          while read -r image; do
+            built[${image:-_}]=1
+          done < "$RUNNER_TEMP/built.list"
           declare -A versions used
           while IFS=$'\t' read -r name version _; do
             versions[$name]=$version
@@ -278,7 +287,7 @@ jobs:
             ids=$(scan "$image") || { echo "::warning::$image: the scan failed"; continue; }
             [ -n "$ids" ] || continue
             new=""
-            if [[ ${ref##*/} == *:* && $version != - ]]; then
+            if [[ ${ref##*/} == *:* && $version != - && -z ${built[$image]:-} ]]; then
               tag=$(crane ls "${ref%:*}" | awk -v t="${ref##*:}" -v version="$version" '
                 function key(s, m, v) {
                   if (!match(s, /^v?[0-9]+/)) return ""
@@ -296,9 +305,8 @@ jobs:
                 k != "" && key($0) == k && allowed($0)' | sort -V | tail -n 1) || tag=""
               if [ -n "$tag" ] && [ "$tag" != "${ref##*:}" ]; then
                 new="${ref%:*}:$tag"
-                if [[ $image == *@* ]]; then
-                  new+="@$(crane digest "$new")" || new=""
-                fi
+                # The digest first: what is scanned is what is written.
+                new+="@$(crane digest "$new")" || new=""
               fi
             fi
             old_count=$(tr ',' '\n' <<< "$ids" | wc -l)
@@ -323,14 +331,6 @@ jobs:
           for name in "${!versions[@]}"; do
             [ -n "${used[$name]:-}" ] || echo "::warning::the rule on $name matches no image of the scanned files"
           done
-          # The images built by a service are not in a registry.
-          declare -A built
-          for f in "${files[@]}"; do
-            if [[ $f =~ $compose ]]; then yq -N '(.services // {})[] | select(.build) | .image // ""' "$f"; fi
-          done > "$RUNNER_TEMP/built.list"
-          while read -r image; do
-            built[${image:-_}]=1
-          done < "$RUNNER_TEMP/built.list"
           for f in "${files[@]}"; do images "$f"; done > "$RUNNER_TEMP/images.list"
           while read -r image; do
             name=$(sed -E 's/:[^:/]*$//' <<< "$image")

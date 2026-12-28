@@ -157,7 +157,8 @@ Permissions: `contents: write`, `pull-requests: write`.
 5. Every image of the same files without a digest gets the one of its tag, vulnerable or not: `node:22-alpine` →
    `node:22-alpine@sha256:…`, `nginx` → `nginx:latest@sha256:…`. The digest is the one of the index, for all the
    platforms. Left out: the images of the services with `build`, the references with a variable and the excluded images.
-   An image missing from the registry is a warning.
+   An image missing from the registry is a warning. The image of a service with `build` does not move to a newer tag
+   either.
 6. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
    advisories (capped per cell to stay within GitHub's PR body limit). An image is not fixed while a Compose file or a
    Dockerfile still has its old reference, also without `base-images`.
