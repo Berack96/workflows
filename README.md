@@ -108,7 +108,7 @@ the checks run even after a failed one. Permissions: `contents: read`, `pull-req
 | `java` | `true` | `pom.xml`, `gradle.lockfile` (OSV-Scanner; Gradle needs dependency locking) |
 | `go` | `true` | `go.mod` (OSV-Scanner) |
 | `images` | `true` | The `image` of each service of the Compose files (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), only outside PRs: high and critical CVEs with a fix (Trivy; honors the same ignore files as `iac`: `expired_at` in `.trivyignore.yaml` makes an exception temporary) |
-| `base-images` | `false` | The image of each `FROM` of the Dockerfiles (`Dockerfile`, `*.Dockerfile`, `Dockerfile.*`), like `images`. Only scanned: `security-fix.yml` does not update them |
+| `base-images` | `false` | The image of each `FROM` of the Dockerfiles (`Dockerfile`, `*.Dockerfile`, `Dockerfile.*`), like `images`. `security-fix.yml` updates them with its own `base-images` |
 | `fail-on-images` | `true` | Fail the job when `images` finds vulnerabilities (`false` keeps them as a warning `⚠️` in the summary and sets the `images-vulnerable` output) |
 
 | Output | |
@@ -148,13 +148,15 @@ Permissions: `contents: write`, `pull-requests: write`.
 2. The ones of the built-in ecosystems are updated, only them and as far as the version ranges of the manifests allow.
    A failed update does not stop the others.
 3. `update-command` runs, for everything else.
-4. Each image of the Compose files with high or critical CVEs (with a fix, not in the Trivy ignore file) moves to the
-   newest tag of its track: same major, same number of version parts, same suffix apart from its numbers
-   (`1.27.3-alpine` → `1.28.0-alpine`, `4.0.1-ls9` → `4.1.0-ls12`). The digest is updated too, if the reference has
-   one. The new tag is used when it has fewer advisories than the current one; otherwise the image is listed as not
-   fixable yet. A [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
+4. Each image of the Compose files (and of the `FROM` of the Dockerfiles, with `base-images`) with high or critical CVEs
+   (with a fix, not in the Trivy ignore file) moves to the newest tag of its track: same major, same number of version
+   parts, same suffix apart from its numbers (`1.27.3-alpine` → `1.28.0-alpine`, `4.0.1-ls9` → `4.1.0-ls12`). The digest
+   is updated too, if the reference has one. The new tag is used when it has fewer advisories than the current one;
+   otherwise the image is listed as not fixable yet, like one whose tag does not start with a number (`bookworm-slim`).
+   A [config file](#images-excluded-or-pinned) excludes an image or keeps it on a version.
 5. A second scan tells which packages are fixed. The PR lists all of them and the images, with links to their
-   advisories (capped per cell to stay within GitHub's PR body limit).
+   advisories (capped per cell to stay within GitHub's PR body limit). An image is not fixed while a Compose file or a
+   Dockerfile still has its old reference, also without `base-images`.
 
 | Lockfile | Update |
 | --- | --- |
@@ -168,6 +170,7 @@ Permissions: `contents: write`, `pull-requests: write`.
 | --- | --- | --- |
 | `branch` | `fix/security` | Branch of the PR |
 | `update-command` | | Command (bash) for the other ecosystems, after the built-in updates. `$VULNERABLE` is a file with a `<lockfile> <name> <version> <advisories>` line per vulnerable package; the files it changes go in the commit |
+| `base-images` | `false` | Update the images of the `FROM` of the Dockerfiles too: to set together with `base-images` of [`security.yml`](#securityyml). References with a variable are left out |
 | `mise` | `false` | Install the tools of the repository's mise config, for `update-command` |
 | `mise-version` | `2026.11.3` | Mise version to install and validate before running updates |
 | `mention` | | Who to notify (e.g. `@user`): at the top of the PR body, and in a comment when a run finds advisories not in the PR yet |
@@ -195,13 +198,16 @@ images:
     version: "29.9"
     reason: 29.10 does not start on Sysbox
     expired_at: 2027-06-30
+  # Stays on the LTS: 24.10 is in the same major.
+  - image: ubuntu
+    version: "24.04"
   # Never updated.
   - image: ghcr.io/owner/app
 ```
 
 | Key | |
 | --- | --- |
-| `image` | Required. Name as written in the Compose files, without tag and digest; the rule holds for all its tags, one rule per image |
+| `image` | Required. Name as written in the Compose files and Dockerfiles, without tag and digest; the rule holds for all its tags, one rule per image |
 | `version` | Only the tags of this version, in quotes (`"29.9"`); without it the image is excluded from the updates. A tag of another version is not updated |
 | `reason` | Why, shown in the PR |
 | `expired_at` | From this date (UTC) the rule is ignored, with a warning in the run |
