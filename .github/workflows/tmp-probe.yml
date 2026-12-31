@@ -1,0 +1,20 @@
+name: Probe
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, stacked, closed]
+permissions: {}
+jobs:
+  show:
+    name: Show
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          S: ${{ toJSON(github.event.pull_request.stack) }}
+          C: ${{ toJSON(github.event.changes) }}
+        run: echo "PROBE ${{ github.event.action }} pr=${{ github.event.pull_request.number }} base=${{ github.base_ref }} stack=$(jq -c . <<<"$S") changes=$(jq -c . <<<"$C")"
+  test:
+    name: Test
+    if: github.event.action != 'closed' && github.event.pull_request.stack.position == github.event.pull_request.stack.size
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo tested
