@@ -12,6 +12,11 @@ on:
 
 permissions: {}
 
+# One change can send several events at once (push, new base, new description): only the last one matters.
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   title:
     name: Title

@@ -60,7 +60,7 @@ that is not empty. Permissions: none.
 | `pattern` | `^(feat\|fix\|perf\|refactor\|docs\|test\|build\|ci\|style\|revert\|chore)(\([^)]+\))?!?: .+` | Bash regex the title must match |
 
 A separate workflow from the tests, with the `edited` event: editing the title or the description re-runs only this
-check.
+check. A newer event of the same PR cancels the check still waiting or running: only the last title counts.
 
 ## `test.yml`
 
@@ -78,6 +78,8 @@ Windows included. Permissions: `contents: read`.
 | `mise-version` | `2026.11.3` | Mise version used to run repository tools |
 | `cache` | | Paths kept between runs (`actions/cache`), one cache per system and architecture |
 | `cache-key` | | Glob of the files whose hash is the key of the cache, e.g. `**/Cargo.lock`; empty for a new cache each run, restored from the latest |
+| `cache-save` | `true` | Save the caches of the paths and of mise. `false` only restores them: for the PRs, when a workflow on the default branch saves the same cache |
+| `skip-docs` | `false` | Skip the tests on PRs that change only `.md` files: the job passes, with a notice that says so |
 | `artifact` | | Name of an artifact uploaded after the tests, for the next jobs (kept one day) |
 | `artifact-path` | | Files of the artifact |
 
