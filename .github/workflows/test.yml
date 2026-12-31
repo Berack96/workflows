@@ -40,6 +40,14 @@ on:
         description: Glob of the files whose hash is the key of the cache, e.g. `**/Cargo.lock` (empty for a new cache each run)
         type: string
         default: ""
+      cache-save:
+        description: Save the caches; false only restores them, e.g. on PRs, which can read those of the default branch
+        type: boolean
+        default: true
+      skip-docs:
+        description: Skip the tests on PRs that change only `.md` files; the job passes, with a notice
+        type: boolean
+        default: false
       artifact:
         description: Name of an artifact to upload after the tests, for the next jobs (empty for none)
         type: string
@@ -66,33 +74,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A PR is checked out as a merge commit: its first parent is the base.
+          fetch-depth: ${{ inputs.skip-docs && github.event_name == 'pull_request' && 2 || 1 }}
+      # A step and not a skipped workflow, which would leave a required check pending. If git fails, the tests run.
+      - id: docs
+        if: inputs.skip-docs && github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':(exclude)*.md'; then
+            echo "only=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Tests skipped::This PR changes only .md files"
+          fi
       # Before mise: variables like `MISE_DISABLE_TOOLS` must already be there.
-      - if: inputs.env
+      - if: inputs.env && !steps.docs.outputs.only
         env:
           VARS: ${{ inputs.env }}
         run: printf '%s\n' "$VARS" >> "$GITHUB_ENV"
       # mise pinned by the caller's version.
-      - if: inputs.mise
+      - if: inputs.mise && !steps.docs.outputs.only
         uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
         with:
           version: ${{ inputs.mise-version }}
+          cache_save: ${{ inputs.cache-save }}
       # A cache with the key never changes: without `cache-key` each run saves a new one and restores the latest.
-      - if: inputs.cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cache
+        if: inputs.cache && !steps.docs.outputs.only
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ inputs.cache }}
           key: test-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key && hashFiles(inputs.cache-key) || github.sha }}
           restore-keys: test-${{ runner.os }}-${{ runner.arch }}-
       - name: Pre-run
-        if: inputs.pre-run
+        if: inputs.pre-run && !steps.docs.outputs.only
         env:
           RUN: ${{ inputs.pre-run }}
         run: bash -eo pipefail -c "$RUN"
       - name: Run
+        if: ${{ !steps.docs.outputs.only }}
         env:
           RUN: ${{ inputs.run }}
         run: bash -eo pipefail -c "$RUN"
-      - if: inputs.artifact
+      - if: inputs.cache && inputs.cache-save && !steps.docs.outputs.only && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.cache }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - if: inputs.artifact && !steps.docs.outputs.only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact }}
