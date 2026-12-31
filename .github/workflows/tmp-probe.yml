@@ -1,0 +1,27 @@
+name: Probe
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  read:
+    name: Read
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      skip-docs: true
+      cache-save: false
+      cache: tmp-cache
+      cache-key: tmp-key.txt
+      run: ls tmp-cache 2>/dev/null || { mkdir tmp-cache; date > tmp-cache/x; echo MADE; }
+  save:
+    name: Save
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      skip-docs: true
+      cache: tmp-cache
+      cache-key: tmp-key.txt
+      run: ls tmp-cache 2>/dev/null || { mkdir tmp-cache; date > tmp-cache/x; echo MADE; }
