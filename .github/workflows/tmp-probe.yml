@@ -1,0 +1,28 @@
+name: Probe
+on:
+  pull_request:
+permissions: {}
+jobs:
+  linux:
+    name: Linux
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      skip-docs: true
+      mise: true
+      cache-save: false
+      cache: tmp-cache
+      run: echo RAN
+  windows:
+    name: Windows
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      runs-on: windows-latest
+      skip-docs: true
+      cache: tmp-cache
+      run: mkdir tmp-cache; echo x > tmp-cache/x; echo RAN
+      artifact: tmp
+      artifact-path: tmp-cache
